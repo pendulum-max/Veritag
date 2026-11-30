@@ -20,7 +20,7 @@
     "@opentelemetry/sdk-trace-node": "^1.30.0",
     "@stellar/stellar-sdk": "^17.4.0",
     "@veritag/sdk": "workspace:*",
-    "hono": "^4.7.2",
+    "hono": "^4.13.23",
     "pg": "^8.13.3",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",

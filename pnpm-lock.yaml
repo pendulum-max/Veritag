@@ -186,7 +186,7 @@ importers:
     dependencies:
       '@hono/node-server':
         specifier: ^1.13.8
-        version: 1.19.18(hono@4.13.16)
+        version: 1.19.18(hono@4.13.23)
       '@opentelemetry/api':
         specifier: ^1.9.0
         version: 1.10.0
@@ -203,8 +203,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/sdk
       hono:
-        specifier: ^4.7.2
-        version: 4.13.16
+        specifier: ^4.13.23
+        version: 4.13.23
       pg:
         specifier: ^8.13.3
         version: 8.23.1
@@ -1696,8 +1696,8 @@ packages:
     resolution: {integrity: sha512-T2UbfbBEF32wiepXIsMlTW9+dDYC6wMh/t/vYA4tuOMKqWz/n3vr1NFSxQiyP+zk2mXsoMA/i/7qV6LKut1t1A==}
     engines: {node: '>= 0.4'}
 
-  hono@4.13.16:
-    resolution: {integrity: sha512-AOLOEhvrV+iH92xXCnFr/5+3KjPKcI3xP63XJtX5spAnkznPdHijlIsUTpi7/9EhWqrTCekw5c5zh1K+YsVw7A==}
+  hono@4.13.23:
+    resolution: {integrity: sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg==}
     engines: {node: '>=16.9.0'}
 
   html-encoding-sniffer@4.0.0:
@@ -2735,9 +2735,9 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@hono/node-server@1.19.18(hono@4.13.16)':
+  '@hono/node-server@1.19.18(hono@4.13.23)':
     dependencies:
-      hono: 4.13.16
+      hono: 4.13.23
 
   '@img/colour@1.1.0':
     optional: true
@@ -3806,7 +3806,7 @@ snapshots:
     dependencies:
       function-bind: 1.1.2
 
-  hono@4.13.16: {}
+  hono@4.13.23: {}
 
   html-encoding-sniffer@4.0.0:
     dependencies:

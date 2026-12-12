@@ -22,6 +22,7 @@ import {
   generateQrSvg,
   hexToBytes32,
   parseVerifyPath,
+  parseVerifyUri,
   sha256,
   verifyMerkleProof,
 } from "../src/index.js";
@@ -72,6 +73,57 @@ describe("@veritag/sdk merkle & identifiers", () => {
 
     const parsed = parseVerifyPath(new URL(url).pathname);
     expect(parsed).toEqual({ brand, batch, serial });
+  });
+
+  it("round-trips a verification URL carrying the secret in the hash fragment", () => {
+    const brand = "GABC1234";
+    const batch = "b".repeat(64);
+    const serial = "SN-001";
+    const url = buildVerifyUrl("https://veritag.app/", brand, batch, serial, "secret123");
+    expect(url).toBe(`https://veritag.app/v/${brand}/${batch}/${serial}#s=secret123`);
+
+    const parsed = parseVerifyUri(url);
+    expect(parsed).toEqual({ brand, batch, serial, secret: "secret123" });
+  });
+
+  it("encodes special characters in the secret and decodes them back", () => {
+    const secret = "s3cret/+&=?#";
+    const url = buildVerifyUrl(
+      "https://veritag.app",
+      "GABC1234",
+      "b".repeat(64),
+      "SN-001",
+      secret,
+    );
+    const parsed = parseVerifyUri(url);
+    expect(parsed?.secret).toBe(secret);
+  });
+
+  it("extracts the secret from URLSearchParams-style fragments", () => {
+    const parsed = parseVerifyUri(
+      "https://veritag.app/v/GABC1234/bbbb/SN-001?x=1#foo=bar&s=secret-99",
+    );
+    expect(parsed).toEqual({
+      brand: "GABC1234",
+      batch: "bbbb",
+      serial: "SN-001",
+      secret: "secret-99",
+    });
+  });
+
+  it("parses veritag:// deep links that carry a secret", () => {
+    const parsed = parseVerifyUri("veritag://v/GABC1234/bbbb/SN-001#s=deep-secret");
+    expect(parsed).toEqual({
+      brand: "GABC1234",
+      batch: "bbbb",
+      serial: "SN-001",
+      secret: "deep-secret",
+    });
+  });
+
+  it("returns no secret when the fragment has no s parameter", () => {
+    const parsed = parseVerifyUri("https://veritag.app/v/GABC1234/bbbb/SN-001#other=x");
+    expect(parsed?.secret).toBeUndefined();
   });
 
   it("extracts 65-byte P-256 public keys from SPKI DER and normalizes DER ECDSA signatures to low-S", () => {

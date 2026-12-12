@@ -1,4 +1,4 @@
-import { Address, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   computeLeaf,
   computeSecretHash,
@@ -81,6 +81,26 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
         401,
       );
     }
+  };
+
+  const requireAdmin = async (
+    c: Context<{ Variables: AppVariables }>,
+    next: () => Promise<void>,
+  ) => {
+    const caller = c.get("callerAccount");
+    const secret = deps.config.registryAdminSecret;
+    let adminAccount: string | null = null;
+    if (secret && StrKey.isValidEd25519SecretSeed(secret)) {
+      try {
+        adminAccount = Keypair.fromSecret(secret).publicKey();
+      } catch {
+        adminAccount = null;
+      }
+    }
+    if (!adminAccount || caller !== adminAccount) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+    await next();
   };
 
   const rateLimitWrite = (bucketPrefix: string) => {
@@ -277,7 +297,6 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
   router.post("/brands/register", requireAuth, rateLimitWrite("brand-write"), async (c) => {
     const schema = z.object({
       domain: z.string().min(3).max(253),
-      verified: z.boolean().optional(),
       signedTxXdr: z.string().min(16).optional(),
     });
     const parsed = schema.safeParse(await c.req.json().catch(() => null));
@@ -286,7 +305,8 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     }
     const caller = c.get("callerAccount");
     const existing = await deps.repo.getBrand(caller);
-    const verified = parsed.data.verified ?? existing?.verified ?? false;
+    const verified =
+      existing && existing.domain === parsed.data.domain ? existing.verified : false;
 
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
@@ -1303,7 +1323,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     }
   });
 
-  router.post("/maintenance/ttl-sweep", requireAuth, rateLimitWrite("maintenance"), async (c) => {
+  router.post("/maintenance/ttl-sweep", requireAuth, requireAdmin, rateLimitWrite("maintenance"), async (c) => {
     const report = await deps.ttlWorker.runSweep();
     return c.json(report);
   });

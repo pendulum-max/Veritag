@@ -388,7 +388,6 @@ const openapiSpec = {
                 required: ["domain"],
                 properties: {
                   domain:       { type: "string", minLength: 3, maxLength: 253, example: "example.com" },
-                  verified:     { type: "boolean" },
                   signedTxXdr:  { type: "string" },
                 },
               },
@@ -938,7 +937,7 @@ const openapiSpec = {
       post: {
         tags: ["Relayer"],
         summary: "Run an on-demand TTL extension sweep",
-        description: "Extends TTL for active batches and units approaching expiry.",
+        description: "Extends TTL for active batches and units approaching expiry. Requires admin account.",
         security: [{ BearerAuth: [] }],
         responses: {
           "200": {
@@ -957,6 +956,7 @@ const openapiSpec = {
             },
           },
           "401": { description: "Unauthorized" },
+          "403": { description: "Forbidden" },
         },
       },
     },

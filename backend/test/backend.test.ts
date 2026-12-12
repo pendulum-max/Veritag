@@ -44,6 +44,7 @@ async function authenticateKeypair(
 
 describe("@veritag/backend API & services", () => {
   it("runs complete batch -> export -> verify -> activate -> transfer -> claim -> recall flow", async () => {
+    const adminKp = Keypair.random();
     const sponsorKp = Keypair.random();
     const brandKp = Keypair.random();
     const serviceCenterKp = Keypair.random();
@@ -52,6 +53,7 @@ describe("@veritag/backend API & services", () => {
 
     const config = {
       ...loadConfig({}),
+      registryAdminSecret: adminKp.secret(),
       sponsorSecret: sponsorKp.secret(),
       jwtSecret: "test-jwt-secret-key",
     };
@@ -261,10 +263,11 @@ describe("@veritag/backend API & services", () => {
     });
     expect(resolveRes.status).toBe(200);
 
-    // Run TTL maintenance sweep while batch & unit are active
+    // Run TTL maintenance sweep while batch & unit are active (admin only)
+    const adminToken = await authenticateKeypair(app, adminKp);
     const sweepRes = await app.request("/v1/maintenance/ttl-sweep", {
       method: "POST",
-      headers: { Authorization: `Bearer ${brandToken}` },
+      headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(sweepRes.status).toBe(200);
     const sweepBody = (await sweepRes.json()) as {
@@ -590,13 +593,89 @@ describe("@veritag/backend API & services", () => {
       },
       body: JSON.stringify({
         domain: "chronos-watches.swiss",
-        verified: true,
         signedTxXdr: footprintTx.toXDR(),
       }),
     });
     expect(regWithSignedTx.status).toBe(201);
     expect(regWithSignedTx.headers.get("X-RateLimit-Limit")).toBe("10");
-    const regBody = (await regWithSignedTx.json()) as { sponsoredTxHash?: string };
+    const regBody = (await regWithSignedTx.json()) as { sponsoredTxHash?: string; verified?: boolean };
     expect(typeof regBody.sponsoredTxHash).toBe("string");
+    expect(regBody.verified).toBe(false);
+  });
+
+  it("ignores self-verified brand registration and restricts ttl-sweep to admin", async () => {
+    const adminKp = Keypair.random();
+    const userKp = Keypair.random();
+    const config = {
+      ...loadConfig({}),
+      registryAdminSecret: adminKp.secret(),
+      jwtSecret: "test-jwt-secret-key",
+    };
+    const repo = new InMemoryRepository();
+    const app = createApp({ config, repo });
+
+    const userToken = await authenticateKeypair(app, userKp);
+    const adminToken = await authenticateKeypair(app, adminKp);
+
+    // caller cannot self-verify on registration
+    const regRes = await app.request("/v1/brands/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${userToken}`,
+      },
+      body: JSON.stringify({ domain: "evil.example", verified: true }),
+    });
+    expect(regRes.status).toBe(201);
+    const regBody = (await regRes.json()) as { verified: boolean; domain: string };
+    expect(regBody.verified).toBe(false);
+    expect(regBody.domain).toBe("evil.example");
+
+    const stored = await repo.getBrand(userKp.publicKey());
+    expect(stored?.verified).toBe(false);
+
+    // existing verified brand stays verified when re-registering same domain; domain change resets
+    await repo.upsertBrand({
+      address: userKp.publicKey(),
+      admin: userKp.publicKey(),
+      domain: "verified.example",
+      verified: true,
+      createdAt: new Date().toISOString(),
+    });
+    const sameDomain = await app.request("/v1/brands/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${userToken}`,
+      },
+      body: JSON.stringify({ domain: "verified.example", verified: false }),
+    });
+    expect(((await sameDomain.json()) as { verified: boolean }).verified).toBe(true);
+
+    const changedDomain = await app.request("/v1/brands/register", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${userToken}`,
+      },
+      body: JSON.stringify({ domain: "other.example", verified: true }),
+    });
+    expect(((await changedDomain.json()) as { verified: boolean }).verified).toBe(false);
+
+    // ttl-sweep requires admin
+    const forbidden = await app.request("/v1/maintenance/ttl-sweep", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    expect(forbidden.status).toBe(403);
+
+    const allowed = await app.request("/v1/maintenance/ttl-sweep", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(allowed.status).toBe(200);
+    const report = (await allowed.json()) as { batchesChecked: number; unitsChecked: number };
+    expect(typeof report.batchesChecked).toBe("number");
+    expect(typeof report.unitsChecked).toBe("number");
   });
 });

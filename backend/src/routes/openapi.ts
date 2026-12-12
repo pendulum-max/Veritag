@@ -189,6 +189,40 @@ const openapiSpec = {
     // ------------------------------------------------------------------
     // Authentication
     // ------------------------------------------------------------------
+    "/api/auth/sep10/challenge": {
+      get: {
+        tags: ["Auth"],
+        summary: "Issue an SEP-10 authentication challenge (query string)",
+        description:
+          "Returns a Stellar Web Authentication challenge transaction for the given G… account via query parameter.",
+        parameters: [
+          {
+            name: "account",
+            in: "query",
+            required: true,
+            schema: { type: "string", minLength: 56 },
+            description: "Stellar G… public key",
+          },
+        ],
+        responses: {
+          "200": {
+            description: "SEP-10 challenge",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    transaction: { type: "string" },
+                    network_passphrase: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Missing or invalid account", content: { "application/json": { schema: { $ref: "#/components/schemas/ErrorResponse" } } } },
+        },
+      },
+    },
     "/v1/auth/challenge": {
       post: {
         tags: ["Auth"],
@@ -661,6 +695,34 @@ const openapiSpec = {
         },
       },
     },
+    "/v1/owners/{owner}/units": {
+      get: {
+        tags: ["Units"],
+        summary: "List units owned by a Stellar account",
+        description: "Returns all units owned by the authenticated owner address (must match Bearer token subject).",
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          { name: "owner", in: "path", required: true, schema: { type: "string", minLength: 56 } },
+        ],
+        responses: {
+          "200": {
+            description: "List of owned units",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    units: { type: "array", items: { $ref: "#/components/schemas/Unit" } },
+                  },
+                },
+              },
+            },
+          },
+          "401": { description: "Unauthorized" },
+          "403": { description: "Forbidden" },
+        },
+      },
+    },
 
     "/v1/activate": {
       post: {
@@ -739,7 +801,7 @@ const openapiSpec = {
           },
         },
         responses: {
-          "201": { description: "Transfer offer created" },
+          "200": { description: "Transfer offer created" },
           "401": { description: "Unauthorized" },
           "403": { description: "NotUnitOwner" },
           "404": { description: "UnitNotFound" },
@@ -812,6 +874,34 @@ const openapiSpec = {
       },
     },
 
+    "/v1/service-centers/{address}/claims": {
+      get: {
+        tags: ["Claims"],
+        summary: "List claims assigned to a service center",
+        description: "Returns claims for the service center address; caller must be authenticated as that address.",
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          { name: "address", in: "path", required: true, schema: { type: "string", minLength: 56 } },
+        ],
+        responses: {
+          "200": {
+            description: "List of claims",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    claims: { type: "array", items: { $ref: "#/components/schemas/Claim" } },
+                  },
+                },
+              },
+            },
+          },
+          "401": { description: "Unauthorized" },
+          "403": { description: "Forbidden" },
+        },
+      },
+    },
     "/v1/claims/{id}/resolve": {
       post: {
         tags: ["Claims"],
@@ -826,7 +916,7 @@ const openapiSpec = {
             "application/json": {
               schema: {
                 type: "object",
-                required: ["unitId", "outcome"],
+                required: ["unitId", "outcome", "reportHash"],
                 properties: {
                   unitId:      { type: "string", minLength: 64, maxLength: 64 },
                   outcome: {
@@ -856,19 +946,45 @@ const openapiSpec = {
       post: {
         tags: ["Files"],
         summary: "Upload a document (receipt, service report)",
-        description: "Accepts any file up to 10 MB. Returns the SHA-256 content-addressed hash.",
+        description: "Accepts any file up to 10 MB (decoded). Send JSON with base64-encoded content and MIME type. Returns the SHA-256 content-addressed hash.",
         security: [{ BearerAuth: [] }],
         requestBody: {
           required: true,
-          content: { "multipart/form-data": { schema: { type: "object", properties: { file: { type: "string", format: "binary" } } } } },
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["contentBase64", "mime"],
+                properties: {
+                  contentBase64: { type: "string", description: "Base64-encoded file content" },
+                  mime: { type: "string", example: "application/pdf" },
+                },
+              },
+            },
+          },
         },
         responses: {
           "201": {
             description: "File stored",
-            content: { "application/json": { schema: { type: "object", properties: { hash: { type: "string" }, size: { type: "integer" } } } } },
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    hash: { type: "string" },
+                    uploader: { type: "string" },
+                    mime: { type: "string" },
+                    size: { type: "integer" },
+                    storageKey: { type: "string" },
+                    createdAt: { type: "string", format: "date-time" },
+                  },
+                },
+              },
+            },
           },
           "400": { description: "File too large or invalid content type" },
           "401": { description: "Unauthorized" },
+          "413": { description: "File size must be between 1B and 10MB" },
         },
       },
     },
@@ -948,9 +1064,11 @@ const openapiSpec = {
                 schema: {
                   type: "object",
                   properties: {
-                    extended: { type: "integer" },
-                    skipped:  { type: "integer" },
-                    errors:   { type: "integer" },
+                    batchesChecked: { type: "integer" },
+                    unitsChecked: { type: "integer" },
+                    batchesBumped: { type: "integer" },
+                    unitsBumped: { type: "integer" },
+                    lastSweepAt: { type: "string", format: "date-time" },
                   },
                 },
               },
@@ -980,10 +1098,33 @@ const openapiSpec = {
                     service:    { type: "string" },
                     network:    { type: "string" },
                     contractId: { type: "string" },
+                    accountFactoryContractId: { type: "string" },
                   },
                 },
               },
             },
+          },
+        },
+      },
+    },
+    "/api/openapi.json": {
+      get: {
+        tags: [],
+        summary: "OpenAPI JSON document",
+        responses: {
+          "200": {
+            description: "OpenAPI 3.0.3 specification",
+          },
+        },
+      },
+    },
+    "/docs": {
+      get: {
+        tags: [],
+        summary: "Swagger UI",
+        responses: {
+          "200": {
+            description: "HTML page for Swagger UI",
           },
         },
       },
@@ -995,6 +1136,7 @@ const openapiSpec = {
 // Swagger UI HTML (uses swagger-ui-dist CDN — no extra npm dep required)
 // ---------------------------------------------------------------------------
 function swaggerUiHtml(openapiJsonUrl: string): string {
+  const safeSpecUrl = JSON.stringify(openapiJsonUrl);
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1010,7 +1152,7 @@ function swaggerUiHtml(openapiJsonUrl: string): string {
   <script>
     window.onload = function () {
       SwaggerUIBundle({
-        url: "${openapiJsonUrl}",
+        url: ${safeSpecUrl},
         dom_id: "#swagger-ui",
         presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
         layout: "StandaloneLayout",

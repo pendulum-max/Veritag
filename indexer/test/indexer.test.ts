@@ -373,6 +373,77 @@ describe("@veritag/indexer XDR decoder, poller, and idempotent writer", () => {
     ).toBe(4);
   });
 
+  it("generates partition DDL, deduplicates buckets, and rejects invalid arguments", async () => {
+    const executedSql: string[] = [];
+    const mockPool = {
+      query: async (sql: string) => {
+        executedSql.push(sql.trim());
+        return { rowCount: 0, rows: [] };
+      },
+    } as unknown as pg.Pool;
+
+    const pgWriter = new PostgresIndexerWriter(mockPool);
+
+    await pgWriter.ensurePartitionsForLedger(150_000);
+    expect(executedSql).toEqual([
+      "CREATE TABLE IF NOT EXISTS raw_events_p100000 PARTITION OF raw_events FOR VALUES FROM (100000) TO (200000)",
+      "CREATE TABLE IF NOT EXISTS unit_transfers_p100000 PARTITION OF unit_transfers FOR VALUES FROM (100000) TO (200000)",
+      "CREATE TABLE IF NOT EXISTS raw_events_p200000 PARTITION OF raw_events FOR VALUES FROM (200000) TO (300000)",
+      "CREATE TABLE IF NOT EXISTS unit_transfers_p200000 PARTITION OF unit_transfers FOR VALUES FROM (200000) TO (300000)",
+    ]);
+
+    // Same bucket -> no further DDL
+    executedSql.length = 0;
+    await pgWriter.ensurePartitionsForLedger(199_999);
+    expect(executedSql).toEqual([]);
+
+    // Crossing into the next bucket -> DDL runs again
+    await pgWriter.ensurePartitionsForLedger(200_000);
+    expect(executedSql.some((s) => s.includes("raw_events_p200000"))).toBe(true);
+
+    await expect(pgWriter.ensurePartitionsForLedger(-1)).rejects.toThrow("Invalid currentLedger");
+    await expect(pgWriter.ensurePartitionsForLedger(Number.NaN)).rejects.toThrow(
+      "Invalid currentLedger",
+    );
+    await expect(pgWriter.ensurePartitionsForLedger(100_000, -1)).rejects.toThrow(
+      "Invalid lookaheadPartitions",
+    );
+    await expect(pgWriter.ensurePartitionsForLedger(100_000, 1, 0)).rejects.toThrow(
+      "Invalid partitionSize",
+    );
+    await expect(pgWriter.ensurePartitionsForLedger(100_000, 1, 1.5)).rejects.toThrow(
+      "Invalid partitionSize",
+    );
+  });
+
+  it("invokes ensurePartitionsForLedger during pollOnce and backfillRange", async () => {
+    const ensured: number[] = [];
+    const base = new InMemoryIndexerWriter();
+    const writer = Object.assign(base, {
+      ensurePartitionsForLedger: async (ledger: number) => {
+        ensured.push(ledger);
+      },
+    });
+
+    const provider: SorobanEventsProvider = {
+      async fetchEvents() {
+        return { latestLedger: 120, cursor: "c1", events: [] };
+      },
+    };
+    const poller = new IndexerPoller({
+      contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      provider,
+      writer,
+    });
+
+    await poller.pollOnce();
+    expect(ensured).toContain(0);
+
+    ensured.length = 0;
+    await poller.backfillRange(50, 80);
+    expect(ensured).toContain(50);
+  });
+
   it("reports healthy or lagging status via IndexerPoller and /healthz HTTP server", async () => {
     const writer = new InMemoryIndexerWriter();
     let shouldFail = false;

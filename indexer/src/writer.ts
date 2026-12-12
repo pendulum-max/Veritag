@@ -12,6 +12,7 @@ export interface IndexerWriter {
   saveCursor(state: IndexerCursorState, streamId?: string): Promise<void>;
   applyEvent(event: DecodedEvent, finalized: boolean): Promise<{ applied: boolean }>;
   finalizeEventsUpTo(confirmedLedger: number, minLedger?: number): Promise<number>;
+  ensurePartitionsForLedger?(ledger: number): Promise<void>;
 }
 
 const DEFAULT_STREAM_ID = "soroban-registry";
@@ -251,6 +252,7 @@ export class InMemoryIndexerWriter implements IndexerWriter {
 export class PostgresIndexerWriter implements IndexerWriter {
   private readonly pool: pg.Pool;
   private readonly alerts?: AlertService;
+  private lastEnsuredPartitionBucket: string | null = null;
 
   constructor(databaseUrlOrPool: string | pg.Pool, alerts?: AlertService) {
     this.pool =
@@ -583,13 +585,31 @@ export class PostgresIndexerWriter implements IndexerWriter {
 
   /**
    * Creates future 100,000-ledger partitions for `raw_events` and `unit_transfers`.
+   *
+   * Validates all numeric arguments before interpolating them into DDL, and memoizes
+   * the last ensured partition bucket so repeated calls within the same bucket are no-ops.
    */
   async ensurePartitionsForLedger(
     currentLedger: number,
     lookaheadPartitions = 1,
     partitionSize = DEFAULT_PARTITION_SIZE,
   ): Promise<void> {
+    if (!Number.isSafeInteger(currentLedger) || currentLedger < 0) {
+      throw new Error(`Invalid currentLedger: ${currentLedger}`);
+    }
+    if (!Number.isSafeInteger(lookaheadPartitions) || lookaheadPartitions < 0) {
+      throw new Error(`Invalid lookaheadPartitions: ${lookaheadPartitions}`);
+    }
+    if (!Number.isSafeInteger(partitionSize) || partitionSize <= 0) {
+      throw new Error(`Invalid partitionSize: ${partitionSize}`);
+    }
+
     const baseBucket = Math.floor(currentLedger / partitionSize) * partitionSize;
+    const memoKey = `${baseBucket}:${lookaheadPartitions}:${partitionSize}`;
+    if (this.lastEnsuredPartitionBucket === memoKey) {
+      return;
+    }
+
     for (let i = 0; i <= lookaheadPartitions; i++) {
       const start = baseBucket + i * partitionSize;
       const end = start + partitionSize;
@@ -599,5 +619,7 @@ export class PostgresIndexerWriter implements IndexerWriter {
         );
       }
     }
+
+    this.lastEnsuredPartitionBucket = memoKey;
   }
 }

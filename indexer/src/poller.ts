@@ -183,6 +183,8 @@ export class IndexerPoller {
       let appliedCount = 0;
       let highestLedger = cursorState.lastLedger;
 
+      await this.writer.ensurePartitionsForLedger?.(Math.max(cursorState.lastLedger, 0));
+
       for (const rawEv of page.events) {
         highestLedger = Math.max(highestLedger, rawEv.ledger);
         const decoded = decodeContractEvent(rawEv, this.contractKinds);
@@ -241,6 +243,7 @@ export class IndexerPoller {
     let totalApplied = 0;
 
     while (currentStart <= toLedger) {
+      await this.writer.ensurePartitionsForLedger?.(currentStart);
       const contractIds = this.getWatchedContractIds();
       const page = await this.provider.fetchEvents({
         contractId: contractIds[0],

@@ -1,3 +1,5 @@
+import { VeritagError } from "./errors.js";
+
 export interface BatchUnitInput {
   serial: string;
   secret: string;
@@ -15,13 +17,41 @@ export function parseBatchIngestion(rawInput: string): BatchUnitInput[] {
   if (!trimmed) return [];
 
   if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
-    const parsed = JSON.parse(trimmed);
-    const items = Array.isArray(parsed) ? parsed : (parsed.units ?? []);
-    return items.map((item: Record<string, unknown>) => ({
-      serial: String(item.serial ?? "").trim(),
-      secret: String(item.secret ?? "").trim(),
-      metadata: item.metadata !== undefined ? String(item.metadata) : undefined,
-    }));
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch (err) {
+      throw new VeritagError(
+        "Invalid JSON batch ingestion payload",
+        "INGESTION_INVALID_JSON",
+        { length: trimmed.length },
+        err,
+      );
+    }
+
+    const items = Array.isArray(parsed)
+      ? parsed
+      : ((parsed as { units?: unknown } | null)?.units ?? []);
+    if (!Array.isArray(items)) {
+      throw new VeritagError(
+        "JSON batch ingestion payload must be an array or an object with a units array",
+        "INGESTION_INVALID_SHAPE",
+      );
+    }
+
+    return items.map((item, index) => {
+      if (item === null || typeof item !== "object" || Array.isArray(item)) {
+        throw new VeritagError("Batch ingestion entries must be objects", "INGESTION_INVALID_ENTRY", {
+          index,
+        });
+      }
+      const entry = item as Record<string, unknown>;
+      return {
+        serial: String(entry.serial ?? "").trim(),
+        secret: String(entry.secret ?? "").trim(),
+        metadata: entry.metadata !== undefined ? String(entry.metadata) : undefined,
+      };
+    });
   }
 
   const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);

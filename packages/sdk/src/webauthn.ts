@@ -1,4 +1,5 @@
 import { Buffer } from "buffer";
+import { VeritagError } from "./errors.js";
 import { sha256 } from "./merkle.js";
 
 export const P256_CURVE_ORDER =
@@ -26,7 +27,9 @@ function bytesToBigInt(bytes: Uint8Array): bigint {
 
 function bigIntToBytes32(value: bigint): Buffer {
   if (value <= 0n || value >= P256_CURVE_ORDER) {
-    throw new Error("ECDSA scalar out of P-256 curve order range");
+    throw new VeritagError("ECDSA scalar out of P-256 curve order range", "WEBAUTHN_INVALID_SCALAR", {
+      curveOrder: P256_CURVE_ORDER.toString(16),
+    });
   }
   const hex = value.toString(16).padStart(64, "0");
   return Buffer.from(hex, "hex");
@@ -77,8 +80,10 @@ export function extractP256UncompressedPublicKey(input: Uint8Array): Buffer {
     return Buffer.concat([Buffer.from([0x04]), xCoord, yCoord]);
   }
 
-  throw new Error(
-    `Unable to extract 65-byte uncompressed P-256 public key (received ${buf.length} bytes)`
+  throw new VeritagError(
+    `Unable to extract 65-byte uncompressed P-256 public key (received ${buf.length} bytes)`,
+    "WEBAUTHN_INVALID_PUBLIC_KEY",
+    { length: buf.length },
   );
 }
 
@@ -96,29 +101,36 @@ export function derSignatureToCompactLowS(sigInput: Uint8Array): Buffer {
     s = bytesToBigInt(buf.subarray(32, 64));
   } else {
     if (buf.length < 8 || buf[0] !== 0x30) {
-      throw new Error("Invalid ASN.1 DER ECDSA signature header");
+      throw new VeritagError("Invalid ASN.1 DER ECDSA signature header", "WEBAUTHN_INVALID_SIGNATURE", {
+        length: buf.length,
+      });
     }
     let offset = 1;
     let seqLen = buf[offset++] ?? 0;
     if (seqLen & 0x80) {
       const lenBytes = seqLen & 0x7f;
       if (lenBytes !== 1 || offset >= buf.length) {
-        throw new Error("Invalid ASN.1 DER sequence length");
+        throw new VeritagError("Invalid ASN.1 DER sequence length", "WEBAUTHN_INVALID_SIGNATURE", {
+          lenBytes,
+        });
       }
       seqLen = buf[offset++] ?? 0;
     }
     if (offset + seqLen > buf.length) {
-      throw new Error("ASN.1 DER signature truncated");
+      throw new VeritagError("ASN.1 DER signature truncated", "WEBAUTHN_INVALID_SIGNATURE", {
+        sequenceLength: seqLen,
+        available: buf.length - offset,
+      });
     }
     if (buf[offset++] !== 0x02) {
-      throw new Error("Expected ASN.1 INTEGER tag for r");
+      throw new VeritagError("Expected ASN.1 INTEGER tag for r", "WEBAUTHN_INVALID_SIGNATURE");
     }
     const rLen = buf[offset++] ?? 0;
     const rSlice = buf.subarray(offset, offset + rLen);
     offset += rLen;
 
     if (buf[offset++] !== 0x02) {
-      throw new Error("Expected ASN.1 INTEGER tag for s");
+      throw new VeritagError("Expected ASN.1 INTEGER tag for s", "WEBAUTHN_INVALID_SIGNATURE");
     }
     const sLen = buf[offset++] ?? 0;
     const sSlice = buf.subarray(offset, offset + sLen);
@@ -168,8 +180,10 @@ export interface AuthenticatorFlags {
  */
 export function parseAuthenticatorDataFlags(authData: Uint8Array): AuthenticatorFlags {
   if (authData.length < 37) {
-    throw new Error(
+    throw new VeritagError(
       `Invalid WebAuthn authenticatorData length: expected at least 37 bytes, received ${authData.length}`,
+      "WEBAUTHN_INVALID_AUTHENTICATOR_DATA",
+      { length: authData.length, minLength: 37 },
     );
   }
   const flags = authData[32] ?? 0;

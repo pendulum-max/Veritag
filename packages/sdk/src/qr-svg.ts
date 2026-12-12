@@ -1,4 +1,5 @@
 import { Buffer } from "buffer";
+import { VeritagError } from "./errors.js";
 
 export interface QrSvgOptions {
   size?: number;
@@ -100,7 +101,11 @@ function selectVersion(byteLength: number): VersionSpec {
       return spec;
     }
   }
-  throw new Error(`QR payload too large (${byteLength} bytes; max supported is 458 bytes)`);
+  throw new VeritagError(
+    `QR payload too large (${byteLength} bytes; max supported is 458 bytes)`,
+    "QR_PAYLOAD_TOO_LARGE",
+    { byteLength, maxBytes: 458 },
+  );
 }
 
 function buildDataCodewords(bytes: Uint8Array, spec: VersionSpec): Uint8Array {

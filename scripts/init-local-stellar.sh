@@ -46,7 +46,7 @@ FRIENDBOT_PORT="${FRIENDBOT_PORT:-8002}"
 
 HORIZON_URL="http://${QS_HOST}:${QS_PORT}"
 SOROBAN_RPC_URL="http://${QS_HOST}:${SOROBAN_PORT}"
-FRIENDBOT_URL="http://${QS_HOST}:${FRIENDBOT_PORT}/friendbot"
+FRIENDBOT_URL="http://${QS_HOST}:${QS_PORT}/friendbot"
 NETWORK_PASSPHRASE="Standalone Network ; February 2017"
 LOCAL_NETWORK_NAME="local-standalone"
 

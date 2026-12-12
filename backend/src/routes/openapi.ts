@@ -44,6 +44,7 @@ const openapiSpec = {
     { name: "Brand Registration",    description: "Brand onboarding and stellar.toml domain verification" },
     { name: "Batches",               description: "Production batch management, Merkle tree generation and printing export" },
     { name: "Units",                 description: "Public unit verification and history timeline" },
+    { name: "Analytics",             description: "Brand batch activation, scan and claim analytics" },
     { name: "Claims",                description: "Warranty claim filing and resolution" },
     { name: "Relayer",               description: "Fee-bump transaction sponsorship and TTL maintenance" },
     { name: "Auth",                  description: "SEP-10 Ed25519 and Passkey (secp256r1) authentication" },
@@ -177,6 +178,66 @@ const openapiSpec = {
           recoveryAddress: { type: "string", nullable: true },
           deployed:        { type: "boolean" },
           createdAt:       { type: "string", format: "date-time" },
+        },
+      },
+      ProvenanceNode: {
+        type: "object",
+        properties: {
+          id:    { type: "string", description: "Anonymized address for public callers" },
+          label: { type: "string" },
+        },
+      },
+      ProvenanceEdge: {
+        type: "object",
+        properties: {
+          id:             { type: "string" },
+          unitId:         { type: "string" },
+          fromNode:       { type: "string" },
+          toNode:         { type: "string" },
+          transitionType: { type: "string", enum: ["UnitActivated", "UnitTransferred", "UnitRetired"] },
+          txHash:         { type: "string" },
+          blockTime:      { type: "string", format: "date-time" },
+        },
+      },
+      ProvenanceGraph: {
+        type: "object",
+        required: ["unitId", "nodes", "edges"],
+        properties: {
+          unitId: { type: "string" },
+          nodes:  { type: "array", items: { $ref: "#/components/schemas/ProvenanceNode" } },
+          edges:  { type: "array", items: { $ref: "#/components/schemas/ProvenanceEdge" } },
+        },
+      },
+      BatchAnalytics: {
+        type: "object",
+        properties: {
+          batchId:             { type: "string" },
+          totalUnits:          { type: "integer" },
+          activatedUnits:      { type: "integer" },
+          recalledUnits:       { type: "integer" },
+          flaggedUnits:        { type: "integer" },
+          duplicateAttempts:   { type: "integer" },
+          suspiciousScanUnits: { type: "integer", description: "Units with scanCount > 50" },
+          claimsFiled:         { type: "integer" },
+        },
+      },
+      BrandAnalytics: {
+        type: "object",
+        properties: {
+          brand:   { type: "string" },
+          batches: { type: "array", items: { $ref: "#/components/schemas/BatchAnalytics" } },
+          totals:  {
+            type: "object",
+            properties: {
+              totalUnits:          { type: "integer" },
+              activatedUnits:      { type: "integer" },
+              recalledUnits:       { type: "integer" },
+              flaggedUnits:        { type: "integer" },
+              duplicateAttempts:   { type: "integer" },
+              suspiciousScanUnits: { type: "integer" },
+              claimsFiled:         { type: "integer" },
+            },
+          },
         },
       },
     },
@@ -368,6 +429,24 @@ const openapiSpec = {
                 },
               },
             },
+          },
+          "401": { description: "Unauthorized" },
+        },
+      },
+    },
+
+    "/v1/brands/analytics": {
+      get: {
+        tags: ["Analytics"],
+        summary: "Get per-batch activation, scan and claim analytics",
+        description:
+          "Aggregates the authenticated brand's units per batch, including activation, recall, " +
+          "flagging, duplicate activation attempts, units with more than 50 scans, and claims filed.",
+        security: [{ BearerAuth: [] }],
+        responses: {
+          "200": {
+            description: "Per-batch analytics and brand-wide totals",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/BrandAnalytics" } } },
           },
           "401": { description: "Unauthorized" },
         },
@@ -656,6 +735,26 @@ const openapiSpec = {
                 },
               },
             },
+          },
+          "404": { description: "UnitNotFound" },
+        },
+      },
+    },
+
+    "/v1/units/{unitId}/provenance": {
+      get: {
+        tags: ["Units"],
+        summary: "Get the unit provenance graph",
+        description:
+          "Returns the activation, ownership transfer and retirement graph for a unit. " +
+          "Address nodes are anonymized for public callers; the unit owner or brand sees raw addresses when authenticated.",
+        parameters: [
+          { name: "unitId", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": {
+            description: "Provenance graph",
+            content: { "application/json": { schema: { $ref: "#/components/schemas/ProvenanceGraph" } } },
           },
           "404": { description: "UnitNotFound" },
         },

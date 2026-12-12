@@ -12,7 +12,7 @@ import {
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { BackendConfig } from "../config.js";
-import type { Repository, UnitRecord } from "../db/repository.js";
+import type { ProvenanceGraph, Repository, UnitRecord } from "../db/repository.js";
 import {
   AuthService,
   type PasskeyAssertionInput,
@@ -58,6 +58,53 @@ function getCallerIp(c: Context): string {
 function anonymizeAddress(addr: string): string {
   if (addr.length <= 10) return addr;
   return `${addr.slice(0, 5)}...${addr.slice(-4)}`;
+}
+
+function anonymizeProvenanceGraph(graph: ProvenanceGraph): ProvenanceGraph {
+  const anonymized = new Map<string, string>();
+  const anonymizeNode = (node: string): string => {
+    const cached = anonymized.get(node);
+    if (cached !== undefined) return cached;
+    const value = anonymizeAddress(node);
+    anonymized.set(node, value);
+    return value;
+  };
+  return {
+    unitId: graph.unitId,
+    nodes: graph.nodes.map((node) => ({
+      id: anonymizeNode(node.id),
+      label: anonymizeNode(node.label),
+    })),
+    edges: graph.edges.map((edge) => ({
+      ...edge,
+      fromNode: anonymizeNode(edge.fromNode),
+      toNode: anonymizeNode(edge.toNode),
+    })),
+  };
+}
+
+interface BatchAnalytics {
+  batchId: string;
+  totalUnits: number;
+  activatedUnits: number;
+  recalledUnits: number;
+  flaggedUnits: number;
+  duplicateAttempts: number;
+  suspiciousScanUnits: number;
+  claimsFiled: number;
+}
+
+function emptyBatchAnalytics(batchId: string): BatchAnalytics {
+  return {
+    batchId,
+    totalUnits: 0,
+    activatedUnits: 0,
+    recalledUnits: 0,
+    flaggedUnits: 0,
+    duplicateAttempts: 0,
+    suspiciousScanUnits: 0,
+    claimsFiled: 0,
+  };
 }
 
 export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVariables }> {
@@ -272,6 +319,56 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       serviceCenters,
       batchCount: batches.length,
     });
+  });
+
+  router.get("/brands/analytics", requireAuth, async (c) => {
+    const caller = c.get("callerAccount");
+    const [batches, allUnits] = await Promise.all([
+      deps.repo.listBrandBatches(caller),
+      deps.repo.listAllUnits(),
+    ]);
+
+    const byBatch = new Map<string, BatchAnalytics>();
+    for (const batch of batches) {
+      byBatch.set(batch.batchId, {
+        ...emptyBatchAnalytics(batch.batchId),
+        totalUnits: batch.unitCount,
+      });
+    }
+
+    const recordedUnits = new Map<string, number>();
+    for (const unit of allUnits) {
+      if (unit.brand !== caller) continue;
+      let entry = byBatch.get(unit.batchId);
+      if (!entry) {
+        entry = emptyBatchAnalytics(unit.batchId);
+        byBatch.set(unit.batchId, entry);
+      }
+      recordedUnits.set(unit.batchId, (recordedUnits.get(unit.batchId) ?? 0) + 1);
+      entry.activatedUnits += 1;
+      if (unit.status === "Recalled") entry.recalledUnits += 1;
+      else if (unit.status === "Flagged") entry.flaggedUnits += 1;
+      entry.duplicateAttempts += unit.duplicateAttempts;
+      if (unit.scanCount > 50) entry.suspiciousScanUnits += 1;
+      entry.claimsFiled += unit.claimsUsed;
+    }
+
+    for (const [batchId, entry] of byBatch) {
+      entry.totalUnits = Math.max(entry.totalUnits, recordedUnits.get(batchId) ?? 0);
+    }
+
+    const batchAnalytics = [...byBatch.values()];
+    const totals = {
+      totalUnits: batchAnalytics.reduce((sum, b) => sum + b.totalUnits, 0),
+      activatedUnits: batchAnalytics.reduce((sum, b) => sum + b.activatedUnits, 0),
+      recalledUnits: batchAnalytics.reduce((sum, b) => sum + b.recalledUnits, 0),
+      flaggedUnits: batchAnalytics.reduce((sum, b) => sum + b.flaggedUnits, 0),
+      duplicateAttempts: batchAnalytics.reduce((sum, b) => sum + b.duplicateAttempts, 0),
+      suspiciousScanUnits: batchAnalytics.reduce((sum, b) => sum + b.suspiciousScanUnits, 0),
+      claimsFiled: batchAnalytics.reduce((sum, b) => sum + b.claimsFiled, 0),
+    };
+
+    return c.json({ brand: caller, batches: batchAnalytics, totals });
   });
 
   router.post("/brands/register", requireAuth, rateLimitWrite("brand-write"), async (c) => {
@@ -545,6 +642,28 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       claims,
       timeline: events,
     });
+  });
+
+  router.get("/units/:unitId/provenance", async (c) => {
+    const unitId = c.req.param("unitId");
+    const unit = await deps.repo.getUnit(unitId);
+    if (!unit) {
+      return c.json({ error: "UnitNotFound" }, 404);
+    }
+
+    let caller: string | null = null;
+    const authHeader = c.req.header("authorization");
+    if (authHeader?.startsWith("Bearer ")) {
+      try {
+        caller = deps.auth.verifyToken(authHeader.slice("Bearer ".length)).sub;
+      } catch {
+        caller = null;
+      }
+    }
+
+    const graph = await deps.repo.getProvenanceGraph(unitId);
+    const privileged = caller !== null && (caller === unit.owner || caller === unit.brand);
+    return c.json(privileged ? graph : anonymizeProvenanceGraph(graph));
   });
 
   router.get("/owners/:owner/units", requireAuth, async (c) => {

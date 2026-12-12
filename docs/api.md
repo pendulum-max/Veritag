@@ -44,12 +44,18 @@ Computes `unit_id`, logs an anonymized scan (`ip_hash`, `ua_hash`), and returns 
 ### `GET /v1/units/:unitId`
 Returns current unit status, warranty validity, filed claims, and ordered event timeline (`unit_activated`, `transfer_offered`, `unit_transferred`, `claim_filed`, `claim_resolved`, `unit_flagged`).
 
+### `GET /v1/units/:unitId/provenance`
+Returns the `{ unitId, nodes, edges }` provenance graph (activation, ownership transfers, retirement). Address nodes are anonymized for public callers; the unit owner or brand sees raw addresses when authenticated. Returns `404` when the unit does not exist.
+
 ---
 
 ## Brand Operations
 
 ### `GET /v1/brands/me` *(Brand Auth)*
 Returns the brand profile, `stellar.toml` verification status, authorized service centers, and batch count.
+
+### `GET /v1/brands/analytics` *(Brand Auth)*
+Returns per-batch `totalUnits`, `activatedUnits`, `recalledUnits`, `flaggedUnits`, `duplicateAttempts`, `suspiciousScanUnits` (`scanCount > 50`), and `claimsFiled`, plus brand-wide totals.
 
 ### `POST /v1/brands/register` *(Brand Auth)*
 Registers or updates the brand's domain metadata.

@@ -311,6 +311,192 @@ describe("@veritag/backend API & services", () => {
     expect(((await recalledVerify.json()) as { status: string }).status).toBe("Recalled");
   });
 
+  it("exposes provenance graphs with public anonymization and aggregates brand analytics", async () => {
+    const brandKp = Keypair.random();
+    const ownerKp = Keypair.random();
+    const nextOwnerKp = Keypair.random();
+    const otherBrandKp = Keypair.random();
+    const config = {
+      ...loadConfig({}),
+      jwtSecret: "test-jwt-secret-key",
+    };
+    const repo = new InMemoryRepository();
+    const app = createApp({ config, repo });
+    const brandToken = await authenticateKeypair(app, brandKp);
+    const ownerToken = await authenticateKeypair(app, ownerKp);
+
+    const brand = brandKp.publicKey();
+    const batchId = "a".repeat(64);
+    await repo.upsertBrand({
+      address: brand,
+      admin: brand,
+      domain: "provenance.example",
+      verified: true,
+      createdAt: new Date().toISOString(),
+    });
+    await repo.insertBatch(
+      {
+        brand,
+        batchId,
+        merkleRoot: "b".repeat(64),
+        warrantyMonths: 12,
+        productMetaHash: "c".repeat(64),
+        unitCount: 3,
+        recalled: false,
+        recallReasonHash: null,
+        createdAt: new Date().toISOString(),
+      },
+      [],
+    );
+
+    const baseUnit = {
+      brand,
+      batchId,
+      activatedAt: 1_700_000_000,
+      warrantyExpiry: 1_800_000_000,
+    };
+    await repo.upsertUnit({
+      ...baseUnit,
+      unitId: "unit-provenance-1",
+      owner: ownerKp.publicKey(),
+      status: "Active",
+      claimsUsed: 1,
+      duplicateAttempts: 2,
+      scanCount: 60,
+    });
+    await repo.upsertUnit({
+      ...baseUnit,
+      unitId: "unit-provenance-2",
+      owner: nextOwnerKp.publicKey(),
+      status: "Recalled",
+      claimsUsed: 0,
+      duplicateAttempts: 0,
+      scanCount: 3,
+    });
+    await repo.upsertUnit({
+      ...baseUnit,
+      unitId: "unit-provenance-3",
+      owner: nextOwnerKp.publicKey(),
+      status: "Flagged",
+      claimsUsed: 0,
+      duplicateAttempts: 0,
+      scanCount: 51,
+    });
+    await repo.upsertUnit({
+      ...baseUnit,
+      brand: otherBrandKp.publicKey(),
+      unitId: "unit-other-brand",
+      owner: nextOwnerKp.publicKey(),
+      status: "Active",
+      claimsUsed: 9,
+      duplicateAttempts: 9,
+      scanCount: 999,
+    });
+
+    const createdAt = new Date().toISOString();
+    await repo.appendEvent({
+      id: "evt-activate",
+      unitId: "unit-provenance-1",
+      brand,
+      batchId,
+      type: "unit_activated",
+      data: { brand, owner: ownerKp.publicKey() },
+      ledger: 1,
+      txHash: "d".repeat(64),
+      finalized: true,
+      createdAt,
+    });
+    await repo.appendEvent({
+      id: "evt-transfer",
+      unitId: "unit-provenance-1",
+      brand,
+      batchId,
+      type: "unit_transferred",
+      data: { from: ownerKp.publicKey(), to: nextOwnerKp.publicKey() },
+      ledger: 2,
+      txHash: "e".repeat(64),
+      finalized: true,
+      createdAt,
+    });
+
+    const missingRes = await app.request(`/v1/units/${"f".repeat(64)}/provenance`);
+    expect(missingRes.status).toBe(404);
+
+    const publicRes = await app.request("/v1/units/unit-provenance-1/provenance");
+    expect(publicRes.status).toBe(200);
+    const publicGraph = (await publicRes.json()) as {
+      unitId: string;
+      nodes: Array<{ id: string; label: string }>;
+      edges: Array<{ fromNode: string; toNode: string; transitionType: string }>;
+    };
+    expect(publicGraph.unitId).toBe("unit-provenance-1");
+    expect(publicGraph.edges.map((e) => e.transitionType)).toEqual([
+      "UnitActivated",
+      "UnitTransferred",
+    ]);
+    expect(publicGraph.nodes).toHaveLength(3);
+    const rawAddresses = [brand, ownerKp.publicKey(), nextOwnerKp.publicKey()];
+    expect(publicGraph.nodes.every((n) => !rawAddresses.includes(n.id))).toBe(true);
+    expect(
+      publicGraph.edges.every(
+        (e) => !rawAddresses.includes(e.fromNode) && !rawAddresses.includes(e.toNode),
+      ),
+    ).toBe(true);
+    expect(publicGraph.nodes.map((n) => n.id)).toContain(
+      `${ownerKp.publicKey().slice(0, 5)}...${ownerKp.publicKey().slice(-4)}`,
+    );
+
+    const ownerRes = await app.request("/v1/units/unit-provenance-1/provenance", {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    const ownerGraph = (await ownerRes.json()) as { nodes: Array<{ id: string }> };
+    expect(ownerGraph.nodes.map((n) => n.id)).toContain(ownerKp.publicKey());
+
+    const brandRes = await app.request("/v1/units/unit-provenance-1/provenance", {
+      headers: { Authorization: `Bearer ${brandToken}` },
+    });
+    const brandGraph = (await brandRes.json()) as { nodes: Array<{ id: string }> };
+    expect(brandGraph.nodes.map((n) => n.id)).toContain(brand);
+
+    const unauthorizedAnalytics = await app.request("/v1/brands/analytics");
+    expect(unauthorizedAnalytics.status).toBe(401);
+
+    const analyticsRes = await app.request("/v1/brands/analytics", {
+      headers: { Authorization: `Bearer ${brandToken}` },
+    });
+    expect(analyticsRes.status).toBe(200);
+    const analytics = (await analyticsRes.json()) as {
+      brand: string;
+      batches: Array<{
+        batchId: string;
+        totalUnits: number;
+        activatedUnits: number;
+        recalledUnits: number;
+        flaggedUnits: number;
+        duplicateAttempts: number;
+        suspiciousScanUnits: number;
+        claimsFiled: number;
+      }>;
+      totals: { totalUnits: number; suspiciousScanUnits: number; claimsFiled: number };
+    };
+    expect(analytics.brand).toBe(brand);
+    const batchStats = analytics.batches.find((b) => b.batchId === batchId);
+    expect(batchStats).toMatchObject({
+      totalUnits: 3,
+      activatedUnits: 3,
+      recalledUnits: 1,
+      flaggedUnits: 1,
+      duplicateAttempts: 2,
+      suspiciousScanUnits: 2,
+      claimsFiled: 1,
+    });
+    expect(analytics.totals).toMatchObject({
+      totalUnits: 3,
+      suspiciousScanUnits: 2,
+      claimsFiled: 1,
+    });
+  });
+
   it("verifies brand domain via stellar.toml and blocks SSRF domains", async () => {
     expect(isSafePublicDomain("chronos-watches.swiss")).toBe(true);
     expect(isSafePublicDomain("localhost")).toBe(false);

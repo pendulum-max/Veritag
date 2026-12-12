@@ -24,6 +24,7 @@
 #   QUICKSTART_HOST     Hostname of the Quickstart container  (default: localhost)
 #   QUICKSTART_PORT     Horizon port                           (default: 8000)
 #   SOROBAN_PORT        Soroban RPC port                       (default: 8001)
+#   FRIENDBOT_PORT      Friendbot port                         (default: 8002)
 #   ADMIN_IDENTITY      stellar-cli key name for admin account (default: veritag-local-admin)
 #   SPONSOR_IDENTITY    stellar-cli key name for sponsor       (default: veritag-local-sponsor)
 #   SKIP_BUILD          Set to "1" to skip cargo build         (default: unset)
@@ -45,7 +46,7 @@ FRIENDBOT_PORT="${FRIENDBOT_PORT:-8002}"
 
 HORIZON_URL="http://${QS_HOST}:${QS_PORT}"
 SOROBAN_RPC_URL="http://${QS_HOST}:${SOROBAN_PORT}"
-FRIENDBOT_URL="http://${QS_HOST}:${QS_PORT}/friendbot"
+FRIENDBOT_URL="http://${QS_HOST}:${FRIENDBOT_PORT}/friendbot"
 NETWORK_PASSPHRASE="Standalone Network ; February 2017"
 LOCAL_NETWORK_NAME="local-standalone"
 
@@ -62,8 +63,8 @@ FACTORY_WASM="$ROOT_DIR/target/wasm32v1-none/release/account_factory.wasm"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-info()  { echo "  [INFO]  $*"; }
-step()  { echo ""; echo "==> $*"; }
+info()  { echo "  [INFO]  $*" >&2; }
+step()  { echo "" >&2; echo "==> $*" >&2; }
 die()   { echo "  [ERROR] $*" >&2; exit 1; }
 
 require_cmd() {
@@ -114,14 +115,31 @@ fund_account() {
 
   if ! stellar keys address "$identity" >/dev/null 2>&1; then
     info "Generating new keypair for '$identity'..."
-    stellar keys generate "$identity" --no-fund
+    stellar keys generate "$identity" --no-fund >&2
   fi
 
   address="$(stellar keys address "$identity")"
+
+  # Idempotent re-runs: skip Friendbot when Horizon already knows the account.
+  # Only the address below may go to stdout; everything else goes to stderr
+  # so callers can safely capture it via $(fund_account ...).
+  if curl -sf "${HORIZON_URL}/accounts/${address}" >/dev/null 2>&1; then
+    info "Account $identity ($address) already funded; skipping Friendbot."
+    echo "$address"
+    return
+  fi
+
   info "Funding $identity ($address) via Friendbot..."
-  curl -sf "${FRIENDBOT_URL}?addr=${address}" | jq -r '.hash' \
-    || die "Friendbot funding failed for $identity ($address)."
-  info "Funded: $address"
+  if ! curl -sf "${FRIENDBOT_URL}?addr=${address}" | jq -r '.hash' >&2; then
+    # Friendbot errors on already-funded accounts; re-check before failing.
+    if curl -sf "${HORIZON_URL}/accounts/${address}" >/dev/null 2>&1; then
+      info "Account $identity ($address) already funded; continuing."
+    else
+      die "Friendbot funding failed for $identity ($address)."
+    fi
+  else
+    info "Funded: $address"
+  fi
   echo "$address"
 }
 
@@ -263,6 +281,6 @@ echo "  Environment file:         $ENV_OUT"
 echo ""
 echo "Next steps:"
 echo "  source $ENV_OUT"
-echo "  pnpm --filter backend db:migrate"
-echo "  pnpm --filter backend dev"
+echo "  pnpm --filter @veritag/backend db:migrate"
+echo "  pnpm --filter @veritag/backend dev"
 echo "============================================================"

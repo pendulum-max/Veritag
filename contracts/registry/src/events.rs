@@ -174,6 +174,22 @@ pub struct UnitFlagged {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitReportedStolen {
+    #[topic]
+    pub unit_id: BytesN<32>,
+    pub report_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitUnflagged {
+    #[topic]
+    pub unit_id: BytesN<32>,
+    pub resolution_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnitRetired {
     #[topic]
     pub unit_id: BytesN<32>,
@@ -193,6 +209,17 @@ pub struct BatchRecalled {
     pub notice_hash: BytesN<32>,
     /// Mirrors notice_hash for existing indexer consumers.
     pub reason_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchRecallAmended {
+    #[topic]
+    pub brand: Address,
+    #[topic]
+    pub batch_id: BytesN<32>,
+    pub severity: u32,
+    pub notice_hash: BytesN<32>,
 }
 
 #[contractevent]

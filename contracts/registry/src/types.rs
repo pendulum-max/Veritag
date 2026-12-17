@@ -84,6 +84,8 @@ pub enum BrandAction {
     RevokeServiceCenter(Address),
     UpdateServiceCenterTier(Address, u32),
     ConfigureAdmins(BrandAdminConfig),
+    AmendRecall(BytesN<32>, u32, BytesN<32>),
+    UnflagUnit(BytesN<32>, BytesN<32>),
 }
 
 #[contracttype]
@@ -140,6 +142,7 @@ pub struct RecallInfo {
     pub severity: u32,
     pub notice_hash: BytesN<32>,
     pub recalled_at: u64,
+    pub amended_at: Option<u64>,
 }
 
 #[contracttype]

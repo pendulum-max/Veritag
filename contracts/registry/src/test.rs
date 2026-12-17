@@ -13,8 +13,8 @@ use crate::{
     merkle::{compute_leaf, hash_pair, sha256_bytes, MAX_PROOF_DEPTH},
     storage::DataKey,
     types::{
-        ClaimOutcome, RegistryError, UnitStatus, VerifyStatus,
-        DEFAULT_MAX_CLAIMS_PER_UNIT, SECONDS_PER_MONTH,
+        ClaimOutcome, RegistryError, UnitStatus, VerifyStatus, DEFAULT_MAX_CLAIMS_PER_UNIT,
+        SECONDS_PER_MONTH,
     },
     VeritagRegistry, VeritagRegistryClient,
 };
@@ -618,6 +618,348 @@ fn test_flag_unit_and_recall_batch_across_entrypoints() {
         .client
         .verify_serial(&f.brand, &batch_id, &units[2].0, &units[2].3, &units[2].2);
     assert_eq!(v2.status, VerifyStatus::Recalled);
+}
+
+#[test]
+fn test_report_stolen_blocks_operations_and_admin_unflag_recovers() {
+    use crate::events::{UnitReportedStolen, UnitUnflagged};
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+
+    let batch_id = f.hash_str("BATCH-STOLEN-REPORT");
+    let meta_hash = f.hash_str("META");
+    let (merkle_root, units) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &12,
+        &meta_hash,
+        &1,
+        &None,
+        &None,
+    );
+    let unit_id = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+
+    let code_hash = f.hash_str("TRANSFER-CODE");
+    f.client
+        .create_transfer_offer(&unit_id, &code_hash, &(f.env.ledger().timestamp() + 1000));
+    let before = f.client.get_unit(&unit_id).unwrap();
+    let report_hash = f.hash_str("stolen-report");
+
+    f.client.report_stolen(&unit_id, &report_hash);
+
+    assert_eq!(
+        f.env.events().all(),
+        [UnitReportedStolen {
+            unit_id: unit_id.clone(),
+            report_hash: report_hash.clone(),
+        }
+        .to_xdr(&f.env, &f.contract_id)]
+    );
+    assert!(f.client.get_transfer_offer(&unit_id).is_none());
+    let flagged = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(flagged.status, UnitStatus::Flagged);
+    assert_eq!(flagged.history_len, before.history_len + 1);
+    assert!(!f.client.is_warranty_valid(&unit_id));
+    assert_eq!(
+        f.client.try_create_transfer_offer(
+            &unit_id,
+            &code_hash,
+            &(f.env.ledger().timestamp() + 2000)
+        ),
+        Err(Ok(RegistryError::UnitFlagged))
+    );
+    assert_eq!(
+        f.client.try_file_claim(&unit_id, &f.service_center),
+        Err(Ok(RegistryError::UnitFlagged))
+    );
+
+    let resolution_hash = f.hash_str("recovered-unit");
+    f.client.unflag_unit(&f.brand, &unit_id, &resolution_hash);
+    assert_eq!(
+        f.env.events().all(),
+        [UnitUnflagged {
+            unit_id: unit_id.clone(),
+            resolution_hash: resolution_hash.clone(),
+        }
+        .to_xdr(&f.env, &f.contract_id)]
+    );
+    assert_eq!(
+        f.client.get_unit(&unit_id).unwrap().status,
+        UnitStatus::Active
+    );
+    assert!(f.client.is_warranty_valid(&unit_id));
+
+    assert_eq!(
+        f.client
+            .try_unflag_unit(&f.brand, &unit_id, &f.hash_str("already-active")),
+        Err(Ok(RegistryError::InvalidInput))
+    );
+
+    f.client
+        .report_stolen(&unit_id, &f.hash_str("stolen-again"));
+    f.client
+        .recall_batch(&f.brand, &batch_id, &1, &f.hash_str("recall-after-stolen"));
+    assert_eq!(
+        f.client
+            .try_unflag_unit(&f.brand, &unit_id, &f.hash_str("cannot-revive-recall")),
+        Err(Ok(RegistryError::BatchRecalled))
+    );
+}
+
+#[test]
+fn test_unflag_unit_requires_brand_governance() {
+    use crate::types::{BrandAction, BrandAdminConfig};
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let batch_id = f.hash_str("BATCH-GOVERNED-UNFLAG");
+    let (merkle_root, units) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &12,
+        &f.hash_str("META"),
+        &1,
+        &None,
+        &None,
+    );
+    let unit_id = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+    f.client.configure_brand_admins(
+        &f.brand,
+        &BrandAdminConfig {
+            admins: Vec::from_array(&f.env, [f.brand.clone(), f.bob.clone()]),
+            threshold: 2,
+        },
+    );
+
+    f.client
+        .report_stolen(&unit_id, &f.hash_str("stolen-under-multisig"));
+    let resolution_hash = f.hash_str("multisig-resolution");
+    assert_eq!(
+        f.client
+            .try_unflag_unit(&f.brand, &unit_id, &resolution_hash),
+        Err(Ok(RegistryError::NotAuthorized))
+    );
+
+    let proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::UnflagUnit(unit_id.clone(), resolution_hash),
+    );
+    assert_eq!(
+        f.client.get_unit(&unit_id).unwrap().status,
+        UnitStatus::Flagged
+    );
+    assert!(f.client.approve_brand_action(&f.bob, &f.brand, &proposal));
+    assert_eq!(
+        f.client.get_unit(&unit_id).unwrap().status,
+        UnitStatus::Active
+    );
+
+    f.client
+        .report_stolen(&unit_id, &f.hash_str("stolen-before-recall"));
+    let recall_proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::RecallBatch(batch_id.clone(), f.hash_str("recall-batch")),
+    );
+    assert!(f
+        .client
+        .approve_brand_action(&f.bob, &f.brand, &recall_proposal));
+    assert_eq!(
+        f.client.try_propose_brand_action(
+            &f.brand,
+            &f.brand,
+            &BrandAction::UnflagUnit(unit_id, f.hash_str("blocked-by-recall")),
+        ),
+        Err(Ok(RegistryError::BatchRecalled))
+    );
+}
+
+#[test]
+fn test_recall_amendment_escalates_and_preserves_original_timestamp() {
+    use crate::events::BatchRecallAmended;
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let batch_id = f.hash_str("BATCH-RECALL-AMEND");
+    let (merkle_root, _) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &12,
+        &f.hash_str("META"),
+        &1,
+        &None,
+        &None,
+    );
+
+    let initial_notice = f.hash_str("cosmetic-recall");
+    let recalled_at = f.env.ledger().timestamp();
+    f.client
+        .recall_batch(&f.brand, &batch_id, &3, &initial_notice);
+    assert_eq!(
+        f.client
+            .try_recall_batch(&f.brand, &batch_id, &1, &f.hash_str("duplicate")),
+        Err(Ok(RegistryError::BatchRecalled))
+    );
+    let initial = f.client.get_batch_recall_info(&f.brand, &batch_id).unwrap();
+    assert_eq!(initial.recalled_at, recalled_at);
+    assert_eq!(initial.amended_at, None);
+
+    f.env.ledger().with_mut(|li| li.timestamp += 120);
+    let functional_notice = f.hash_str("functional-recall");
+    f.client
+        .amend_recall(&f.brand, &batch_id, &2, &functional_notice);
+    assert_eq!(
+        f.env.events().all(),
+        [BatchRecallAmended {
+            brand: f.brand.clone(),
+            batch_id: batch_id.clone(),
+            severity: 2,
+            notice_hash: functional_notice.clone(),
+        }
+        .to_xdr(&f.env, &f.contract_id)]
+    );
+    let functional = f.client.get_batch_recall_info(&f.brand, &batch_id).unwrap();
+    assert_eq!(functional.severity, 2);
+    assert_eq!(functional.notice_hash, functional_notice);
+    assert_eq!(functional.recalled_at, recalled_at);
+    assert_eq!(functional.amended_at, Some(f.env.ledger().timestamp()));
+
+    f.env.ledger().with_mut(|li| li.timestamp += 45);
+    let critical_notice = f.hash_str("critical-recall");
+    f.client
+        .amend_recall(&f.brand, &batch_id, &1, &critical_notice);
+    let critical = f.client.get_batch_recall_info(&f.brand, &batch_id).unwrap();
+    assert_eq!(critical.severity, 1);
+    assert_eq!(critical.notice_hash, critical_notice);
+    assert_eq!(critical.recalled_at, recalled_at);
+    assert_eq!(critical.amended_at, Some(f.env.ledger().timestamp()));
+
+    assert_eq!(
+        f.client
+            .try_amend_recall(&f.brand, &batch_id, &2, &f.hash_str("downgrade-attempt"),),
+        Err(Ok(RegistryError::InvalidInput))
+    );
+    assert_eq!(
+        f.client.get_batch_recall_info(&f.brand, &batch_id).unwrap(),
+        critical
+    );
+    assert_eq!(
+        f.client
+            .try_amend_recall(&f.brand, &batch_id, &0, &f.hash_str("invalid-low")),
+        Err(Ok(RegistryError::InvalidInput))
+    );
+    assert_eq!(
+        f.client
+            .try_amend_recall(&f.brand, &batch_id, &4, &f.hash_str("invalid-high")),
+        Err(Ok(RegistryError::InvalidInput))
+    );
+
+    f.env.ledger().with_mut(|li| li.timestamp += 30);
+    let final_notice = f.hash_str("maintained-critical-recall");
+    f.client
+        .amend_recall(&f.brand, &batch_id, &1, &final_notice);
+    let maintained = f.client.get_batch_recall_info(&f.brand, &batch_id).unwrap();
+    assert_eq!(maintained.severity, 1);
+    assert_eq!(maintained.notice_hash, final_notice);
+    assert_eq!(maintained.recalled_at, recalled_at);
+    assert_eq!(maintained.amended_at, Some(f.env.ledger().timestamp()));
+}
+
+#[test]
+fn test_multisig_recall_and_amendment_governance() {
+    use crate::types::{BrandAction, BrandAdminConfig};
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let batch_id = f.hash_str("BATCH-MULTISIG-RECALL");
+    let (merkle_root, _) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &12,
+        &f.hash_str("META"),
+        &1,
+        &None,
+        &None,
+    );
+    f.client.configure_brand_admins(
+        &f.brand,
+        &BrandAdminConfig {
+            admins: Vec::from_array(&f.env, [f.brand.clone(), f.bob.clone()]),
+            threshold: 2,
+        },
+    );
+
+    let initial_notice = f.hash_str("governed-recall");
+    let recall_proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::RecallBatch(batch_id.clone(), initial_notice),
+    );
+    assert!(f
+        .client
+        .approve_brand_action(&f.bob, &f.brand, &recall_proposal));
+    let recalled_at = f
+        .client
+        .get_batch_recall_info(&f.brand, &batch_id)
+        .unwrap()
+        .recalled_at;
+
+    assert_eq!(
+        f.client.try_propose_brand_action(
+            &f.brand,
+            &f.brand,
+            &BrandAction::RecallBatch(batch_id.clone(), f.hash_str("duplicate-recall")),
+        ),
+        Err(Ok(RegistryError::BatchRecalled))
+    );
+
+    let amended_notice = f.hash_str("governed-amendment");
+    let amend_proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::AmendRecall(batch_id.clone(), 1, amended_notice.clone()),
+    );
+    assert!(f
+        .client
+        .approve_brand_action(&f.bob, &f.brand, &amend_proposal));
+    let amended = f.client.get_batch_recall_info(&f.brand, &batch_id).unwrap();
+    assert_eq!(amended.severity, 1);
+    assert_eq!(amended.notice_hash, amended_notice);
+    assert_eq!(amended.recalled_at, recalled_at);
+    assert!(amended.amended_at.is_some());
+
+    assert_eq!(
+        f.client.try_propose_brand_action(
+            &f.brand,
+            &f.brand,
+            &BrandAction::AmendRecall(batch_id, 2, f.hash_str("governed-downgrade")),
+        ),
+        Err(Ok(RegistryError::InvalidInput))
+    );
 }
 
 #[test]

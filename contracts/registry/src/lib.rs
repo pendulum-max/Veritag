@@ -8,11 +8,11 @@ pub mod types;
 use soroban_sdk::{contract, contractimpl, Address, Bytes, BytesN, Env, String, Vec};
 
 use crate::events::{
-    BatchCommitted, BatchFrozen, BatchRecalled, BatchTransferLimitUpdated, BatchUnfrozen,
-    BrandActionExecuted, BrandActionProposed, BrandRegistered, BrandVerified, ClaimFiled,
-    ClaimResolved, DuplicateAttempt, ServiceCenterRegistered, ServiceCenterRevoked,
+    BatchCommitted, BatchFrozen, BatchRecallAmended, BatchRecalled, BatchTransferLimitUpdated,
+    BatchUnfrozen, BrandActionExecuted, BrandActionProposed, BrandRegistered, BrandVerified,
+    ClaimFiled, ClaimResolved, DuplicateAttempt, ServiceCenterRegistered, ServiceCenterRevoked,
     ServiceCenterTierUpdated, TransferCancelled, TransferOffered, UnitActivated, UnitFlagged,
-    UnitRetired, UnitTransferred, WarrantyExtended,
+    UnitReportedStolen, UnitRetired, UnitTransferred, UnitUnflagged, WarrantyExtended,
 };
 use crate::types::{
     Batch, BatchStatus, Brand, BrandAction, BrandActionProposal, BrandAdminConfig, Claim,
@@ -906,6 +906,80 @@ impl VeritagRegistry {
         Ok(())
     }
 
+    /// Lets the current unit owner report a lost or stolen unit and immediately blocks operations.
+    pub fn report_stolen(
+        env: Env,
+        unit_id: BytesN<32>,
+        report_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let mut unit = storage::get_unit(&env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
+        unit.owner.require_auth();
+        Self::ensure_unit_not_retired(&unit)?;
+        let batch = storage::get_batch(&env, &unit.brand, &unit.batch_id)
+            .ok_or(RegistryError::BatchNotFound)?;
+        if batch.recalled {
+            return Err(RegistryError::BatchRecalled);
+        }
+
+        unit.status = UnitStatus::Flagged;
+        unit.history_len = unit.history_len.saturating_add(1);
+        storage::remove_offer(&env, &unit_id);
+        storage::set_unit(&env, &unit_id, &unit);
+        storage::extend_instance_ttl(&env);
+
+        UnitReportedStolen {
+            unit_id,
+            report_hash,
+        }
+        .publish(&env);
+        Ok(())
+    }
+
+    /// Clears a flag after a false alarm or recovery (brand admin only).
+    pub fn unflag_unit(
+        env: Env,
+        brand: Address,
+        unit_id: BytesN<32>,
+        resolution_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let brand_record = storage::get_brand(&env, &brand).ok_or(RegistryError::BrandNotFound)?;
+        Self::require_single_brand_admin(&brand_record)?;
+        Self::unflag_unit_internal(&env, brand, unit_id, resolution_hash)
+    }
+
+    fn unflag_unit_internal(
+        env: &Env,
+        brand: Address,
+        unit_id: BytesN<32>,
+        resolution_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let mut unit = storage::get_unit(env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
+        if unit.brand != brand {
+            return Err(RegistryError::NotAuthorized);
+        }
+        Self::ensure_unit_not_retired(&unit)?;
+        let batch =
+            storage::get_batch(env, &brand, &unit.batch_id).ok_or(RegistryError::BatchNotFound)?;
+        if batch.recalled {
+            return Err(RegistryError::BatchRecalled);
+        }
+        if unit.status != UnitStatus::Flagged {
+            return Err(RegistryError::InvalidInput);
+        }
+
+        unit.status = UnitStatus::Active;
+        unit.history_len = unit.history_len.saturating_add(1);
+        storage::set_unit(env, &unit_id, &unit);
+        storage::extend_instance_ttl(env);
+
+        UnitUnflagged {
+            unit_id,
+            resolution_hash,
+        }
+        .publish(env);
+        Ok(())
+    }
+
     /// Recalls a batch with a severity tier (1..=3) and regulatory notice digest (brand admin only).
     pub fn recall_batch(
         env: Env,
@@ -935,12 +1009,16 @@ impl VeritagRegistry {
         }
         let mut batch =
             storage::get_batch(env, &brand, &batch_id).ok_or(RegistryError::BatchNotFound)?;
+        if batch.recalled {
+            return Err(RegistryError::BatchRecalled);
+        }
         batch.recalled = true;
         batch.status = BatchStatus::Recalled;
         let info = RecallInfo {
             severity,
             notice_hash: notice_hash.clone(),
             recalled_at: env.ledger().timestamp(),
+            amended_at: None,
         };
         storage::set_batch_recall_info(env, &brand, &batch_id, &info, batch.warranty_months);
         storage::set_batch(env, &brand, &batch_id, &batch);
@@ -951,6 +1029,55 @@ impl VeritagRegistry {
             severity,
             reason_hash: notice_hash.clone(),
             notice_hash,
+        }
+        .publish(env);
+        Ok(())
+    }
+
+    /// Amends an existing recall while preserving its original timestamp and disallowing downgrades.
+    pub fn amend_recall(
+        env: Env,
+        brand: Address,
+        batch_id: BytesN<32>,
+        new_severity: u32,
+        new_notice_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let brand_record = storage::get_brand(&env, &brand).ok_or(RegistryError::BrandNotFound)?;
+        Self::require_single_brand_admin(&brand_record)?;
+        Self::amend_recall_internal(&env, brand, batch_id, new_severity, new_notice_hash)
+    }
+
+    fn amend_recall_internal(
+        env: &Env,
+        brand: Address,
+        batch_id: BytesN<32>,
+        new_severity: u32,
+        new_notice_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        if !(1..=3).contains(&new_severity) {
+            return Err(RegistryError::InvalidInput);
+        }
+        let batch =
+            storage::get_batch(env, &brand, &batch_id).ok_or(RegistryError::BatchNotFound)?;
+        if !batch.recalled {
+            return Err(RegistryError::InvalidInput);
+        }
+        let mut info = storage::get_batch_recall_info(env, &brand, &batch_id)
+            .ok_or(RegistryError::BatchNotFound)?;
+        if new_severity > info.severity {
+            return Err(RegistryError::InvalidInput);
+        }
+
+        info.severity = new_severity;
+        info.notice_hash = new_notice_hash.clone();
+        info.amended_at = Some(env.ledger().timestamp());
+        storage::set_batch_recall_info(env, &brand, &batch_id, &info, batch.warranty_months);
+
+        BatchRecallAmended {
+            brand,
+            batch_id,
+            severity: new_severity,
+            notice_hash: new_notice_hash,
         }
         .publish(env);
         Ok(())
@@ -1330,7 +1457,41 @@ impl VeritagRegistry {
                 }
             }
             BrandAction::RecallBatch(batch_id, _) => {
-                storage::get_batch(env, brand, batch_id).ok_or(RegistryError::BatchNotFound)?;
+                let batch =
+                    storage::get_batch(env, brand, batch_id).ok_or(RegistryError::BatchNotFound)?;
+                if batch.recalled {
+                    return Err(RegistryError::BatchRecalled);
+                }
+            }
+            BrandAction::AmendRecall(batch_id, new_severity, _) => {
+                if !(1..=3).contains(new_severity) {
+                    return Err(RegistryError::InvalidInput);
+                }
+                let batch =
+                    storage::get_batch(env, brand, batch_id).ok_or(RegistryError::BatchNotFound)?;
+                if !batch.recalled {
+                    return Err(RegistryError::InvalidInput);
+                }
+                let existing = storage::get_batch_recall_info(env, brand, batch_id)
+                    .ok_or(RegistryError::BatchNotFound)?;
+                if *new_severity > existing.severity {
+                    return Err(RegistryError::InvalidInput);
+                }
+            }
+            BrandAction::UnflagUnit(unit_id, _) => {
+                let unit = storage::get_unit(env, unit_id).ok_or(RegistryError::UnitNotFound)?;
+                if &unit.brand != brand {
+                    return Err(RegistryError::NotAuthorized);
+                }
+                Self::ensure_unit_not_retired(&unit)?;
+                let batch = storage::get_batch(env, brand, &unit.batch_id)
+                    .ok_or(RegistryError::BatchNotFound)?;
+                if batch.recalled {
+                    return Err(RegistryError::BatchRecalled);
+                }
+                if unit.status != UnitStatus::Flagged {
+                    return Err(RegistryError::InvalidInput);
+                }
             }
             BrandAction::RegisterServiceCenter(_) if !record.verified => {
                 return Err(RegistryError::BrandNotVerified)
@@ -1375,6 +1536,21 @@ impl VeritagRegistry {
                 batch_id.clone(),
                 3,
                 reason_hash.clone(),
+            )?,
+            BrandAction::AmendRecall(batch_id, new_severity, new_notice_hash) => {
+                Self::amend_recall_internal(
+                    env,
+                    brand.clone(),
+                    batch_id.clone(),
+                    *new_severity,
+                    new_notice_hash.clone(),
+                )?
+            }
+            BrandAction::UnflagUnit(unit_id, resolution_hash) => Self::unflag_unit_internal(
+                env,
+                brand.clone(),
+                unit_id.clone(),
+                resolution_hash.clone(),
             )?,
             BrandAction::RegisterServiceCenter(center) => {
                 Self::register_service_center_internal(env, brand.clone(), center.clone())?

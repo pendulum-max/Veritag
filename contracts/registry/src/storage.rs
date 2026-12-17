@@ -302,9 +302,18 @@ pub fn get_batch_recall_info(
     brand: &Address,
     batch_id: &BytesN<32>,
 ) -> Option<RecallInfo> {
-    env.storage()
+    let value: Val = env
+        .storage()
         .persistent()
-        .get(&DataKey::BatchRecallInfo(brand.clone(), batch_id.clone()))
+        .get(&DataKey::BatchRecallInfo(brand.clone(), batch_id.clone()))?;
+    // Recall records created before amendment support do not carry `amended_at`.
+    let mut fields = Map::<Symbol, Val>::try_from_val(env, &value).expect("invalid recall storage");
+    let amended_key = Symbol::new(env, "amended_at");
+    if !fields.contains_key(amended_key.clone()) {
+        fields.set(amended_key, None::<u64>.into_val(env));
+    }
+    let normalized: Val = fields.into_val(env);
+    Some(RecallInfo::try_from_val(env, &normalized).expect("invalid recall storage"))
 }
 
 pub fn set_batch_recall_info(

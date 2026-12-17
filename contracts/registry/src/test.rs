@@ -3,7 +3,8 @@ extern crate std;
 use soroban_sdk::{
     events::Event,
     testutils::{
-        storage::Persistent as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
+        storage::{Persistent as _, Temporary as _},
+        Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
     Address, Bytes, BytesN, Env, IntoVal, String, Vec,
 };
@@ -1554,4 +1555,332 @@ fn test_freeze_preserves_unit_retirement_guard() {
         f.client.try_file_claim(&unit_id, &f.service_center),
         Err(Ok(RegistryError::UnitRetired))
     );
+}
+
+#[test]
+fn test_multisig_guards_direct_brand_admin_entrypoints() {
+    use crate::types::{BrandAction, BrandAdminConfig};
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    f.client.configure_brand_admins(
+        &f.brand,
+        &BrandAdminConfig {
+            admins: Vec::from_array(&f.env, [f.brand.clone(), f.bob.clone()]),
+            threshold: 2,
+        },
+    );
+
+    let batch_id = f.hash_str("MULTISIG-BATCH");
+    let metadata = f.hash_str("MULTISIG-METADATA");
+    let (root, units) = f.build_sample_batch(2);
+    let expiry = f.env.ledger().timestamp() + 10_000;
+
+    assert_eq!(
+        f.client.try_commit_batch(
+            &f.brand,
+            &batch_id,
+            &root,
+            &12,
+            &root,
+            &2,
+            &Some(expiry),
+            &Some(metadata.clone()),
+        ),
+        Err(Ok(RegistryError::NotAuthorized))
+    );
+    let proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::CommitBatch(
+            batch_id.clone(),
+            root.clone(),
+            12,
+            root.clone(),
+            2,
+            Some(expiry),
+            Some(metadata.clone()),
+        ),
+    );
+    assert!(f.client.approve_brand_action(&f.bob, &f.brand, &proposal));
+    let batch = f.client.get_batch(&f.brand, &batch_id).unwrap();
+    assert_eq!(batch.expires_at, Some(expiry));
+    assert_eq!(batch.metadata_cid, Some(metadata));
+
+    assert_eq!(
+        f.client
+            .try_set_max_transfers(&f.brand, &batch_id, &Some(4)),
+        Err(Ok(RegistryError::NotAuthorized))
+    );
+    let proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::SetMaxTransfers(batch_id.clone(), Some(4)),
+    );
+    assert!(f.client.approve_brand_action(&f.bob, &f.brand, &proposal));
+    assert_eq!(
+        f.client
+            .get_batch(&f.brand, &batch_id)
+            .unwrap()
+            .max_transfers,
+        Some(4)
+    );
+
+    let unit_id = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+    let before_extension = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(
+        f.client.try_extend_warranty(&f.brand, &unit_id, &2),
+        Err(Ok(RegistryError::NotAuthorized))
+    );
+    let proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::ExtendWarranty(unit_id.clone(), 2),
+    );
+    assert!(f.client.approve_brand_action(&f.bob, &f.brand, &proposal));
+    assert_eq!(
+        f.client.get_unit(&unit_id).unwrap().warranty_expiry,
+        before_extension.warranty_expiry + 2 * SECONDS_PER_MONTH
+    );
+
+    let flag_reason = f.hash_str("MULTISIG-FLAG");
+    assert_eq!(
+        f.client.try_flag_unit(&unit_id, &flag_reason),
+        Err(Ok(RegistryError::NotAuthorized))
+    );
+    let proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::FlagUnit(unit_id.clone(), flag_reason.clone()),
+    );
+    assert!(f.client.approve_brand_action(&f.bob, &f.brand, &proposal));
+    assert_eq!(
+        f.client.get_unit(&unit_id).unwrap().status,
+        UnitStatus::Flagged
+    );
+
+    let cert_hash = f.hash_str("MULTISIG-RETIREMENT");
+    assert_eq!(
+        f.client.try_retire_unit(&f.brand, &unit_id, &7, &cert_hash),
+        Err(Ok(RegistryError::NotAuthorized))
+    );
+    let proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::RetireUnit(unit_id.clone(), 7, cert_hash.clone()),
+    );
+    assert!(f.client.approve_brand_action(&f.bob, &f.brand, &proposal));
+    assert_eq!(
+        f.client.get_unit(&unit_id).unwrap().status,
+        UnitStatus::Retired
+    );
+    assert_eq!(
+        f.client.get_unit_retirement(&unit_id).unwrap().caller,
+        f.brand
+    );
+
+    let owner_retired_unit = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[1].0,
+        &units[1].3,
+        &units[1].1,
+        &f.alice,
+    );
+    f.client
+        .retire_unit(&f.alice, &owner_retired_unit, &1, &cert_hash);
+    assert_eq!(
+        f.client.get_unit(&owner_retired_unit).unwrap().status,
+        UnitStatus::Retired
+    );
+}
+
+#[test]
+fn test_multisig_recall_batch_preserves_severity() {
+    use crate::types::{BrandAction, BrandAdminConfig};
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let (root, _) = f.build_sample_batch(1);
+    let batch_ids = [
+        f.hash_str("MULTISIG-RECALL-1"),
+        f.hash_str("MULTISIG-RECALL-2"),
+        f.hash_str("MULTISIG-RECALL-3"),
+    ];
+    for batch_id in &batch_ids {
+        f.client
+            .commit_batch(&f.brand, batch_id, &root, &12, &root, &1, &None, &None);
+    }
+    f.client.configure_brand_admins(
+        &f.brand,
+        &BrandAdminConfig {
+            admins: Vec::from_array(&f.env, [f.brand.clone(), f.bob.clone()]),
+            threshold: 2,
+        },
+    );
+
+    let notice_hash = f.hash_str("MULTISIG-RECALL-NOTICE");
+    for severity in [0, 4] {
+        assert_eq!(
+            f.client.try_propose_brand_action(
+                &f.brand,
+                &f.brand,
+                &BrandAction::RecallBatch(batch_ids[0].clone(), severity, notice_hash.clone()),
+            ),
+            Err(Ok(RegistryError::InvalidInput))
+        );
+    }
+
+    for (index, severity) in [1, 2, 3].into_iter().enumerate() {
+        let proposal = f.client.propose_brand_action(
+            &f.brand,
+            &f.brand,
+            &BrandAction::RecallBatch(batch_ids[index].clone(), severity, notice_hash.clone()),
+        );
+        assert!(f.client.approve_brand_action(&f.bob, &f.brand, &proposal));
+        let recall = f
+            .client
+            .get_batch_recall_info(&f.brand, &batch_ids[index])
+            .unwrap();
+        assert_eq!(recall.severity, severity);
+        assert_eq!(recall.notice_hash, notice_hash);
+    }
+}
+
+#[test]
+fn test_first_transfer_cooldown_at_low_timestamp() {
+    use crate::types::TRANSFER_COOLDOWN_SECONDS;
+
+    let f = TestFixture::setup();
+    f.env.ledger().with_mut(|li| li.timestamp = 1_000);
+    f.setup_verified_brand();
+    let batch_id = f.hash_str("LOW-TIMESTAMP-RESALE");
+    let (root, units) = f.build_sample_batch(1);
+    f.client
+        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    let unit_id = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+
+    let first_code = Bytes::from_slice(&f.env, b"LOW-TIMESTAMP-FIRST-CODE");
+    let first_hash = sha256_bytes(&f.env, &first_code);
+    f.client
+        .create_transfer_offer(&unit_id, &first_hash, &(1_000 + 3_600));
+    f.client.redeem_transfer(&unit_id, &first_code, &f.bob);
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().owner, f.bob);
+
+    let second_code = Bytes::from_slice(&f.env, b"LOW-TIMESTAMP-SECOND-CODE");
+    let second_hash = sha256_bytes(&f.env, &second_code);
+    assert_eq!(
+        f.client
+            .try_create_transfer_offer(&unit_id, &second_hash, &(1_000 + 7_200)),
+        Err(Ok(RegistryError::TransferCooldownActive))
+    );
+
+    let boundary = 1_000 + TRANSFER_COOLDOWN_SECONDS;
+    f.env.ledger().with_mut(|li| li.timestamp = boundary);
+    f.client
+        .create_transfer_offer(&unit_id, &second_hash, &(boundary + 7_200));
+    f.client.redeem_transfer(&unit_id, &second_code, &f.alice);
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().owner, f.alice);
+}
+
+#[test]
+fn test_ttl_ledger_conversions_saturate_and_clamp() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let now = f.env.ledger().timestamp();
+    let extreme_remaining_secs = (u32::MAX as u64) * 5 + 100;
+    let extreme_expires_at = now + extreme_remaining_secs;
+
+    let overflow_batch_id = f.hash_str("TTL-OVERFLOW-BATCH");
+    let (root, _) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &overflow_batch_id,
+        &root,
+        &16_777_216,
+        &root,
+        &1,
+        &None,
+        &None,
+    );
+    let (batch_ttl, max_ttl) = f.env.as_contract(&f.contract_id, || {
+        (
+            f.env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::Batch(f.brand.clone(), overflow_batch_id.clone())),
+            f.env.storage().max_ttl(),
+        )
+    });
+    assert!(batch_ttl >= max_ttl.saturating_sub(1));
+
+    let batch_id = f.hash_str("TTL-UNITS");
+    let (unit_root, units) = f.build_sample_batch(4);
+    f.client.commit_batch(
+        &f.brand, &batch_id, &unit_root, &1, &unit_root, &4, &None, &None,
+    );
+    let mut unit_ids = std::vec::Vec::new();
+    for (serial_hash, secret, _, proof) in &units {
+        unit_ids.push(f.client.activate(
+            &f.brand,
+            &batch_id,
+            serial_hash,
+            proof,
+            secret,
+            &f.alice,
+        ));
+    }
+
+    let offer_code_hash = f.hash_str("TTL-OFFER-CODE");
+    f.client
+        .create_transfer_offer(&unit_ids[0], &offer_code_hash, &extreme_expires_at);
+    let extreme_offer_ttl = f.env.as_contract(&f.contract_id, || {
+        f.env
+            .storage()
+            .temporary()
+            .get_ttl(&DataKey::Offer(unit_ids[0].clone()))
+    });
+    assert!(extreme_offer_ttl >= max_ttl.saturating_sub(1));
+
+    f.client
+        .create_transfer_offer(&unit_ids[1], &offer_code_hash, &u64::MAX);
+    let max_offer_ttl = f.env.as_contract(&f.contract_id, || {
+        f.env
+            .storage()
+            .temporary()
+            .get_ttl(&DataKey::Offer(unit_ids[1].clone()))
+    });
+    assert!(max_offer_ttl >= max_ttl.saturating_sub(1));
+
+    for (unit_id, warranty_expiry) in [
+        (unit_ids[2].clone(), extreme_expires_at),
+        (unit_ids[3].clone(), u64::MAX),
+    ] {
+        f.env.as_contract(&f.contract_id, || {
+            let mut unit = crate::storage::get_unit(&f.env, &unit_id).unwrap();
+            unit.warranty_expiry = warranty_expiry;
+            crate::storage::set_unit(&f.env, &unit_id, &unit);
+        });
+        let unit_ttl = f.env.as_contract(&f.contract_id, || {
+            f.env
+                .storage()
+                .persistent()
+                .get_ttl(&DataKey::Unit(unit_id.clone()))
+        });
+        assert!(unit_ttl >= max_ttl.saturating_sub(1));
+    }
 }

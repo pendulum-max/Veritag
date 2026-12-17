@@ -92,7 +92,7 @@ pub fn extend_persistent_baseline(env: &Env, key: &DataKey) {
 pub fn extend_unit_ttl_for_warranty(env: &Env, key: &DataKey, warranty_expiry: u64) {
     let now = env.ledger().timestamp();
     let remaining_secs = warranty_expiry.saturating_sub(now);
-    let warranty_ledgers = (remaining_secs / SECONDS_PER_LEDGER) as u32;
+    let warranty_ledgers = u32::try_from(remaining_secs / SECONDS_PER_LEDGER).unwrap_or(u32::MAX);
     let target = warranty_ledgers
         .saturating_add(WARRANTY_TTL_BUFFER_LEDGERS)
         .max(PERSISTENT_BUMP_AMOUNT);
@@ -107,7 +107,7 @@ pub fn extend_unit_ttl_for_warranty(env: &Env, key: &DataKey, warranty_expiry: u
 
 pub fn extend_batch_ttl(env: &Env, key: &DataKey, warranty_months: u32) {
     let warranty_secs = (warranty_months as u64).saturating_mul(SECONDS_PER_MONTH);
-    let warranty_ledgers = (warranty_secs / SECONDS_PER_LEDGER) as u32;
+    let warranty_ledgers = u32::try_from(warranty_secs / SECONDS_PER_LEDGER).unwrap_or(u32::MAX);
     let target = warranty_ledgers
         .saturating_add(WARRANTY_TTL_BUFFER_LEDGERS)
         .max(PERSISTENT_BUMP_AMOUNT);
@@ -378,8 +378,9 @@ pub fn set_offer(env: &Env, unit_id: &BytesN<32>, offer: &TransferOffer) {
 
     let now = env.ledger().timestamp();
     let remaining_secs = offer.expires_at.saturating_sub(now);
-    let offer_ledgers =
-        ((remaining_secs / SECONDS_PER_LEDGER) as u32).saturating_add(OFFER_TTL_BUFFER_LEDGERS);
+    let offer_ledgers = u32::try_from(remaining_secs / SECONDS_PER_LEDGER)
+        .unwrap_or(u32::MAX)
+        .saturating_add(OFFER_TTL_BUFFER_LEDGERS);
     let (threshold, extend_to) = clamp_ttl(env, offer_ledgers, offer_ledgers);
     if extend_to > 0 {
         env.storage()

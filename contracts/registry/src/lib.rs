@@ -357,9 +357,36 @@ impl VeritagRegistry {
             return Err(RegistryError::InvalidInput);
         }
         let brand_record = Self::require_verified_brand(&env, &brand)?;
-        brand_record.admin.require_auth();
+        Self::require_single_brand_admin(&brand_record)?;
+        Self::commit_batch_internal(
+            &env,
+            brand,
+            batch_id,
+            merkle_root,
+            warranty_months,
+            product_meta_hash,
+            unit_count,
+            expires_at,
+            metadata_cid,
+        )
+    }
 
-        if storage::has_batch(&env, &brand, &batch_id) {
+    #[allow(clippy::too_many_arguments)]
+    fn commit_batch_internal(
+        env: &Env,
+        brand: Address,
+        batch_id: BytesN<32>,
+        merkle_root: BytesN<32>,
+        warranty_months: u32,
+        product_meta_hash: BytesN<32>,
+        unit_count: u64,
+        expires_at: Option<u64>,
+        metadata_cid: Option<BytesN<32>>,
+    ) -> Result<(), RegistryError> {
+        if unit_count == 0 || expires_at.is_some_and(|expiry| expiry <= env.ledger().timestamp()) {
+            return Err(RegistryError::InvalidInput);
+        }
+        if storage::has_batch(env, &brand, &batch_id) {
             return Err(RegistryError::BatchExists);
         }
 
@@ -378,8 +405,8 @@ impl VeritagRegistry {
             expires_at,
             status: BatchStatus::Active,
         };
-        storage::set_batch(&env, &brand, &batch_id, &batch);
-        storage::extend_instance_ttl(&env);
+        storage::set_batch(env, &brand, &batch_id, &batch);
+        storage::extend_instance_ttl(env);
 
         BatchCommitted {
             brand,
@@ -389,7 +416,7 @@ impl VeritagRegistry {
             unit_count,
             metadata_cid,
         }
-        .publish(&env);
+        .publish(env);
         Ok(())
     }
 
@@ -402,18 +429,27 @@ impl VeritagRegistry {
         max_transfers: Option<u32>,
     ) -> Result<(), RegistryError> {
         let brand_record = storage::get_brand(&env, &brand).ok_or(RegistryError::BrandNotFound)?;
-        brand_record.admin.require_auth();
+        Self::require_single_brand_admin(&brand_record)?;
+        Self::set_max_transfers_internal(&env, brand, batch_id, max_transfers)
+    }
+
+    fn set_max_transfers_internal(
+        env: &Env,
+        brand: Address,
+        batch_id: BytesN<32>,
+        max_transfers: Option<u32>,
+    ) -> Result<(), RegistryError> {
         let mut batch =
-            storage::get_batch(&env, &brand, &batch_id).ok_or(RegistryError::BatchNotFound)?;
+            storage::get_batch(env, &brand, &batch_id).ok_or(RegistryError::BatchNotFound)?;
         batch.max_transfers = max_transfers;
-        storage::set_batch(&env, &brand, &batch_id, &batch);
-        storage::extend_instance_ttl(&env);
+        storage::set_batch(env, &brand, &batch_id, &batch);
+        storage::extend_instance_ttl(env);
         BatchTransferLimitUpdated {
             brand,
             batch_id,
             max_transfers,
         }
-        .publish(&env);
+        .publish(env);
         Ok(())
     }
 
@@ -512,15 +548,28 @@ impl VeritagRegistry {
         reason_code: u32,
         cert_hash: BytesN<32>,
     ) -> Result<(), RegistryError> {
-        caller.require_auth();
-        let mut unit = storage::get_unit(&env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
+        let unit = storage::get_unit(&env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
         if caller != unit.owner {
             let brand =
                 storage::get_brand(&env, &unit.brand).ok_or(RegistryError::BrandNotFound)?;
             if caller != brand.admin {
                 return Err(RegistryError::NotAuthorized);
             }
+            Self::require_single_brand_admin(&brand)?;
+        } else {
+            caller.require_auth();
         }
+        Self::retire_unit_internal(&env, caller, unit_id, reason_code, cert_hash)
+    }
+
+    fn retire_unit_internal(
+        env: &Env,
+        caller: Address,
+        unit_id: BytesN<32>,
+        reason_code: u32,
+        cert_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let mut unit = storage::get_unit(env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
         Self::ensure_unit_not_retired(&unit)?;
         let retirement = UnitRetirement {
             caller: caller.clone(),
@@ -530,17 +579,17 @@ impl VeritagRegistry {
         };
         unit.status = UnitStatus::Retired;
         unit.history_len = unit.history_len.saturating_add(1);
-        storage::remove_offer(&env, &unit_id);
-        storage::set_unit(&env, &unit_id, &unit);
-        storage::set_unit_retirement(&env, &unit_id, &retirement, unit.warranty_expiry);
-        storage::extend_instance_ttl(&env);
+        storage::remove_offer(env, &unit_id);
+        storage::set_unit(env, &unit_id, &unit);
+        storage::set_unit_retirement(env, &unit_id, &retirement, unit.warranty_expiry);
+        storage::extend_instance_ttl(env);
         UnitRetired {
             unit_id,
             caller,
             reason_code,
             cert_hash,
         }
-        .publish(&env);
+        .publish(env);
         Ok(())
     }
 
@@ -593,7 +642,9 @@ impl VeritagRegistry {
         let now = env.ledger().timestamp();
         // Subtract rather than adding to last_transferred_at so the cooldown
         // cannot wrap near u64::MAX or be bypassed by an earlier timestamp.
-        if now.saturating_sub(unit.last_transferred_at) < TRANSFER_COOLDOWN_SECONDS {
+        if unit.last_transferred_at > 0
+            && now.saturating_sub(unit.last_transferred_at) < TRANSFER_COOLDOWN_SECONDS
+        {
             return Err(RegistryError::TransferCooldownActive);
         }
         if expires_at <= now {
@@ -695,14 +746,28 @@ impl VeritagRegistry {
         if additional_months == 0 {
             return Err(RegistryError::InvalidInput);
         }
-        let mut unit = storage::get_unit(&env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
+        let unit = storage::get_unit(&env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
         if unit.brand != brand {
             return Err(RegistryError::NotAuthorized);
         }
         let brand_record = storage::get_brand(&env, &brand).ok_or(RegistryError::BrandNotFound)?;
-        brand_record.admin.require_auth();
-        Self::ensure_unit_operational(&env, &unit)?;
+        Self::require_single_brand_admin(&brand_record)?;
+        Self::extend_warranty_internal(&env, brand, unit_id, additional_months)
+    }
 
+    fn validate_warranty_extension(
+        env: &Env,
+        brand: &Address,
+        unit: &Unit,
+        additional_months: u32,
+    ) -> Result<u64, RegistryError> {
+        if additional_months == 0 {
+            return Err(RegistryError::InvalidInput);
+        }
+        if &unit.brand != brand {
+            return Err(RegistryError::NotAuthorized);
+        }
+        Self::ensure_unit_operational(env, unit)?;
         let ceiling = unit
             .activated_at
             .checked_add(u64::from(MAX_WARRANTY_MONTHS) * SECONDS_PER_MONTH)
@@ -714,17 +779,28 @@ impl VeritagRegistry {
         if new_warranty_end > ceiling {
             return Err(RegistryError::WarrantyLimitReached);
         }
+        Ok(new_warranty_end)
+    }
 
+    fn extend_warranty_internal(
+        env: &Env,
+        brand: Address,
+        unit_id: BytesN<32>,
+        additional_months: u32,
+    ) -> Result<u64, RegistryError> {
+        let mut unit = storage::get_unit(env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
+        let new_warranty_end =
+            Self::validate_warranty_extension(env, &brand, &unit, additional_months)?;
         unit.warranty_expiry = new_warranty_end;
         unit.history_len = unit.history_len.saturating_add(1);
-        storage::set_unit(&env, &unit_id, &unit);
-        storage::extend_instance_ttl(&env);
+        storage::set_unit(env, &unit_id, &unit);
+        storage::extend_instance_ttl(env);
         WarrantyExtended {
             unit_id,
             added_months: additional_months,
             new_warranty_end,
         }
-        .publish(&env);
+        .publish(env);
         Ok(new_warranty_end)
     }
 
@@ -887,22 +963,35 @@ impl VeritagRegistry {
         unit_id: BytesN<32>,
         reason_hash: BytesN<32>,
     ) -> Result<(), RegistryError> {
-        let mut unit = storage::get_unit(&env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
+        let unit = storage::get_unit(&env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
         let brand_record =
             storage::get_brand(&env, &unit.brand).ok_or(RegistryError::BrandNotFound)?;
-        brand_record.admin.require_auth();
+        Self::require_single_brand_admin(&brand_record)?;
+        Self::flag_unit_internal(&env, unit.brand, unit_id, reason_hash)
+    }
+
+    fn flag_unit_internal(
+        env: &Env,
+        brand: Address,
+        unit_id: BytesN<32>,
+        reason_hash: BytesN<32>,
+    ) -> Result<(), RegistryError> {
+        let mut unit = storage::get_unit(env, &unit_id).ok_or(RegistryError::UnitNotFound)?;
+        if unit.brand != brand {
+            return Err(RegistryError::NotAuthorized);
+        }
         Self::ensure_unit_not_retired(&unit)?;
 
         unit.status = UnitStatus::Flagged;
         unit.history_len = unit.history_len.saturating_add(1);
-        storage::remove_offer(&env, &unit_id);
-        storage::set_unit(&env, &unit_id, &unit);
+        storage::remove_offer(env, &unit_id);
+        storage::set_unit(env, &unit_id, &unit);
 
         UnitFlagged {
             unit_id,
             reason_hash,
         }
-        .publish(&env);
+        .publish(env);
         Ok(())
     }
 
@@ -1329,11 +1418,16 @@ impl VeritagRegistry {
                     return Err(RegistryError::BatchRecalled);
                 }
             }
-            BrandAction::RecallBatch(batch_id, _) => {
+            BrandAction::RecallBatch(batch_id, severity, _) => {
+                if !(1..=3).contains(severity) {
+                    return Err(RegistryError::InvalidInput);
+                }
                 storage::get_batch(env, brand, batch_id).ok_or(RegistryError::BatchNotFound)?;
             }
-            BrandAction::RegisterServiceCenter(_) if !record.verified => {
-                return Err(RegistryError::BrandNotVerified)
+            BrandAction::RegisterServiceCenter(_) => {
+                if !record.verified {
+                    return Err(RegistryError::BrandNotVerified);
+                }
             }
             BrandAction::UpdateServiceCenterTier(center, tier) => {
                 if !(1..=3).contains(tier) {
@@ -1347,7 +1441,40 @@ impl VeritagRegistry {
                     .ok_or(RegistryError::ServiceCenterNotAuthorized)?;
             }
             BrandAction::ConfigureAdmins(config) => Self::validate_admin_config(config)?,
-            _ => (),
+            BrandAction::CommitBatch(batch_id, _, _, _, unit_count, expires_at, _) => {
+                if !record.verified {
+                    return Err(RegistryError::BrandNotVerified);
+                }
+                if *unit_count == 0
+                    || expires_at.is_some_and(|expiry| expiry <= env.ledger().timestamp())
+                {
+                    return Err(RegistryError::InvalidInput);
+                }
+                if storage::has_batch(env, brand, batch_id) {
+                    return Err(RegistryError::BatchExists);
+                }
+            }
+            BrandAction::SetMaxTransfers(batch_id, _) => {
+                storage::get_batch(env, brand, batch_id).ok_or(RegistryError::BatchNotFound)?;
+            }
+            BrandAction::ExtendWarranty(unit_id, additional_months) => {
+                let unit = storage::get_unit(env, unit_id).ok_or(RegistryError::UnitNotFound)?;
+                Self::validate_warranty_extension(env, brand, &unit, *additional_months)?;
+            }
+            BrandAction::FlagUnit(unit_id, _) => {
+                let unit = storage::get_unit(env, unit_id).ok_or(RegistryError::UnitNotFound)?;
+                if &unit.brand != brand {
+                    return Err(RegistryError::NotAuthorized);
+                }
+                Self::ensure_unit_not_retired(&unit)?;
+            }
+            BrandAction::RetireUnit(unit_id, _, _) => {
+                let unit = storage::get_unit(env, unit_id).ok_or(RegistryError::UnitNotFound)?;
+                if &unit.brand != brand {
+                    return Err(RegistryError::NotAuthorized);
+                }
+                Self::ensure_unit_not_retired(&unit)?;
+            }
         }
         Ok(())
     }
@@ -1369,13 +1496,15 @@ impl VeritagRegistry {
             BrandAction::UnfreezeBatch(batch_id) => {
                 Self::set_batch_frozen_internal(env, brand.clone(), batch_id.clone(), false)?
             }
-            BrandAction::RecallBatch(batch_id, reason_hash) => Self::recall_batch_internal(
-                env,
-                brand.clone(),
-                batch_id.clone(),
-                3,
-                reason_hash.clone(),
-            )?,
+            BrandAction::RecallBatch(batch_id, severity, notice_hash) => {
+                Self::recall_batch_internal(
+                    env,
+                    brand.clone(),
+                    batch_id.clone(),
+                    *severity,
+                    notice_hash.clone(),
+                )?
+            }
             BrandAction::RegisterServiceCenter(center) => {
                 Self::register_service_center_internal(env, brand.clone(), center.clone())?
             }
@@ -1392,6 +1521,57 @@ impl VeritagRegistry {
             }
             BrandAction::ConfigureAdmins(config) => {
                 Self::replace_brand_admins(env, brand, record, config.clone())?
+            }
+            BrandAction::CommitBatch(
+                batch_id,
+                merkle_root,
+                warranty_months,
+                product_meta_hash,
+                unit_count,
+                expires_at,
+                metadata_cid,
+            ) => Self::commit_batch_internal(
+                env,
+                brand.clone(),
+                batch_id.clone(),
+                merkle_root.clone(),
+                *warranty_months,
+                product_meta_hash.clone(),
+                *unit_count,
+                *expires_at,
+                metadata_cid.clone(),
+            )?,
+            BrandAction::SetMaxTransfers(batch_id, max_transfers) => {
+                Self::set_max_transfers_internal(
+                    env,
+                    brand.clone(),
+                    batch_id.clone(),
+                    *max_transfers,
+                )?
+            }
+            BrandAction::ExtendWarranty(unit_id, additional_months) => {
+                Self::extend_warranty_internal(
+                    env,
+                    brand.clone(),
+                    unit_id.clone(),
+                    *additional_months,
+                )?;
+            }
+            BrandAction::FlagUnit(unit_id, reason_hash) => {
+                Self::flag_unit_internal(env, brand.clone(), unit_id.clone(), reason_hash.clone())?
+            }
+            BrandAction::RetireUnit(unit_id, reason_code, cert_hash) => {
+                let unit = storage::get_unit(env, unit_id).ok_or(RegistryError::UnitNotFound)?;
+                if &unit.brand != brand {
+                    return Err(RegistryError::NotAuthorized);
+                }
+                Self::retire_unit_internal(
+                    env,
+                    proposal.caller.clone(),
+                    unit_id.clone(),
+                    *reason_code,
+                    cert_hash.clone(),
+                )?;
             }
         }
         proposal.executed = true;

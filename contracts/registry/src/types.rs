@@ -79,11 +79,24 @@ pub struct BrandAdminConfig {
 pub enum BrandAction {
     FreezeBatch(BytesN<32>),
     UnfreezeBatch(BytesN<32>),
-    RecallBatch(BytesN<32>, BytesN<32>),
+    RecallBatch(BytesN<32>, u32, BytesN<32>),
     RegisterServiceCenter(Address),
     RevokeServiceCenter(Address),
     UpdateServiceCenterTier(Address, u32),
     ConfigureAdmins(BrandAdminConfig),
+    CommitBatch(
+        BytesN<32>,
+        BytesN<32>,
+        u32,
+        BytesN<32>,
+        u64,
+        Option<u64>,
+        Option<BytesN<32>>,
+    ),
+    SetMaxTransfers(BytesN<32>, Option<u32>),
+    ExtendWarranty(BytesN<32>, u32),
+    FlagUnit(BytesN<32>, BytesN<32>),
+    RetireUnit(BytesN<32>, u32, BytesN<32>),
 }
 
 #[contracttype]

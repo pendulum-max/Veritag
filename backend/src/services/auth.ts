@@ -40,12 +40,28 @@ const P256_SPKI_PREFIX = Buffer.from(
   "hex",
 );
 
+const DEFAULT_MAX_CHALLENGES = 10_000;
+const DEFAULT_CHALLENGE_PRUNE_INTERVAL_MS = 60_000;
+
+export interface AuthServiceOptions {
+  maxChallenges?: number;
+  challengePruneIntervalMs?: number;
+}
+
 export class AuthService {
   private readonly challenges = new Map<string, ChallengeRecord>();
   private readonly secret: string;
+  private readonly maxChallenges: number;
+  private readonly challengePruneIntervalMs: number;
+  private lastChallengePruneMs = 0;
 
-  constructor(jwtSecret: string) {
+  constructor(jwtSecret: string, options: AuthServiceOptions = {}) {
     this.secret = jwtSecret;
+    this.maxChallenges = Math.max(1, Math.floor(options.maxChallenges ?? DEFAULT_MAX_CHALLENGES));
+    this.challengePruneIntervalMs = Math.max(
+      0,
+      options.challengePruneIntervalMs ?? DEFAULT_CHALLENGE_PRUNE_INTERVAL_MS,
+    );
   }
 
   /**
@@ -124,8 +140,32 @@ export class AuthService {
       message,
       expiresAt,
     };
+    this.pruneChallenges();
     this.challenges.set(nonce, record);
     return record;
+  }
+
+  private pruneChallenges(nowMs = Date.now()): void {
+    if (
+      this.challenges.size < this.maxChallenges &&
+      nowMs - this.lastChallengePruneMs < this.challengePruneIntervalMs
+    ) {
+      return;
+    }
+    this.lastChallengePruneMs = nowMs;
+    const nowSec = Math.floor(nowMs / 1000);
+    for (const [nonce, challenge] of this.challenges) {
+      if (challenge.expiresAt < nowSec) {
+        this.challenges.delete(nonce);
+      }
+    }
+    while (this.challenges.size >= this.maxChallenges) {
+      const oldest = this.challenges.keys().next();
+      if (oldest.done) {
+        break;
+      }
+      this.challenges.delete(oldest.value);
+    }
   }
 
   peekChallenge(nonce: string): ChallengeRecord | undefined {
@@ -220,12 +260,26 @@ export class AuthService {
   }
 
   verifyToken(token: string): AuthTokenPayload {
+    if (typeof token !== "string") {
+      throw new Error("MalformedToken");
+    }
     const parts = token.split(".");
     if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
       throw new Error("MalformedToken");
     }
-    const [header, payload, providedSig] = parts;
-    const signingInput = `${header}.${payload}`;
+    const [headerPart, payloadPart, providedSig] = parts;
+    const header = this.decodeJwtSegment(headerPart);
+    if (
+      !header ||
+      typeof header !== "object" ||
+      Array.isArray(header) ||
+      (header as Record<string, unknown>).alg !== "HS256" ||
+      (header as Record<string, unknown>).typ !== "JWT"
+    ) {
+      throw new Error("MalformedToken");
+    }
+
+    const signingInput = `${headerPart}.${payloadPart}`;
     const expectedSig = createHmac("sha256", this.secret).update(signingInput).digest();
     const actualSig = Buffer.from(providedSig, "base64url");
 
@@ -233,14 +287,28 @@ export class AuthService {
       throw new Error("InvalidTokenSignature");
     }
 
-    const decoded = JSON.parse(
-      Buffer.from(payload, "base64url").toString("utf8"),
-    ) as AuthTokenPayload;
+    const decoded = this.decodeJwtSegment(payloadPart);
+    if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) {
+      throw new Error("MalformedToken");
+    }
+    const payload = decoded as Partial<AuthTokenPayload>;
+    if (typeof payload.sub !== "string" || typeof payload.exp !== "number") {
+      throw new Error("MalformedToken");
+    }
     const now = Math.floor(Date.now() / 1000);
-    if (typeof decoded.sub !== "string" || typeof decoded.exp !== "number" || now > decoded.exp) {
+    if (now > payload.exp) {
       throw new Error("TokenExpired");
     }
-    return decoded;
+    return payload as AuthTokenPayload;
+  }
+
+  private decodeJwtSegment(segment: string): unknown {
+    try {
+      const text = Buffer.from(segment, "base64url").toString("utf8");
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new Error("MalformedToken");
+    }
   }
 }
 

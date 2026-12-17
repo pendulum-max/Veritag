@@ -602,7 +602,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
         productMeta: parsed.data.productMeta,
         count: parsed.data.count,
         serials: parsed.data.serials,
-        encryptionKeySecret: deps.config.jwtSecret,
+        encryptionKeySecret: deps.config.batchEncryptionKey,
       });
 
       await deps.repo.insertBatch(built.batch, built.units);
@@ -622,6 +622,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
               unit_count: built.batch.unitCount,
               expires_at: null,
               metadata_cid: null,
+              warranty_transfer_policy: "Full",
             },
           },
         },
@@ -651,7 +652,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       const printable = formatPrintableExport(
         units,
         deps.config.appBaseUrl,
-        deps.config.jwtSecret,
+        deps.config.batchEncryptionKey,
         includeQrSvg,
       );
 

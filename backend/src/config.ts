@@ -1,3 +1,19 @@
+const DEFAULT_JWT_SECRET = "change-me-in-production";
+const MIN_SECRET_BYTES = 32;
+
+function assertProductionSecret(name: string, value: string | undefined): string {
+  if (
+    !value ||
+    value === DEFAULT_JWT_SECRET ||
+    Buffer.byteLength(value, "utf8") < MIN_SECRET_BYTES
+  ) {
+    throw new Error(
+      `${name} must be set to a non-default value of at least ${MIN_SECRET_BYTES} bytes in production`,
+    );
+  }
+  return value;
+}
+
 export interface BackendConfig {
   stellarNetwork: string;
   sorobanRpcUrl: string;
@@ -11,6 +27,7 @@ export interface BackendConfig {
   databaseUrl: string;
   port: number;
   jwtSecret: string;
+  batchEncryptionKey: string;
   rateLimitPerMin: number;
   maxSponsorStroopsPerUserWindow: number;
   appBaseUrl: string;
@@ -20,8 +37,24 @@ export interface BackendConfig {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig {
+  const stellarNetwork = env.STELLAR_NETWORK ?? "testnet";
+  const isProduction =
+    env.NODE_ENV === "production" || stellarNetwork.toLowerCase() === "mainnet";
+  const jwtSecret = env.JWT_SECRET ?? DEFAULT_JWT_SECRET;
+
+  let batchEncryptionKey = env.BATCH_ENCRYPTION_KEY;
+  if (isProduction) {
+    assertProductionSecret("JWT_SECRET", jwtSecret);
+    batchEncryptionKey = assertProductionSecret("BATCH_ENCRYPTION_KEY", batchEncryptionKey);
+  } else if (!batchEncryptionKey) {
+    console.warn(
+      "BATCH_ENCRYPTION_KEY is not configured; falling back to JWT_SECRET outside production.",
+    );
+    batchEncryptionKey = jwtSecret;
+  }
+
   return {
-    stellarNetwork: env.STELLAR_NETWORK ?? "testnet",
+    stellarNetwork,
     sorobanRpcUrl: env.SOROBAN_RPC_URL ?? "https://soroban-testnet.stellar.org",
     horizonUrl: env.HORIZON_URL ?? "https://horizon-testnet.stellar.org",
     networkPassphrase: env.NETWORK_PASSPHRASE ?? "Test SDF Network ; September 2015",
@@ -37,7 +70,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig 
     sponsorSecret: env.SPONSOR_SECRET ?? "",
     databaseUrl: env.DATABASE_URL ?? "postgres://veritag:veritag@localhost:5432/veritag",
     port: Number(env.BACKEND_PORT ?? 4000),
-    jwtSecret: env.JWT_SECRET ?? "change-me-in-production",
+    jwtSecret,
+    batchEncryptionKey,
     rateLimitPerMin: Number(env.RATE_LIMIT_PER_MIN ?? 30),
     maxSponsorStroopsPerUserWindow: Number(env.MAX_SPONSOR_STROOPS_PER_HOUR ?? 10_000_000),
     appBaseUrl: env.APP_BASE_URL ?? "http://localhost:3000",

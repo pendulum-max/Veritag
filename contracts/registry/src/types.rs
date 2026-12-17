@@ -105,11 +105,21 @@ pub struct ServiceCenter {
 }
 
 #[contracttype]
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum WarrantyTransferPolicy {
+    Full,
+    VoidOnResale,
+    CapRemainingMonths(u32),
+}
+
+#[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Batch {
     pub brand: Address,
     pub merkle_root: BytesN<32>,
     pub warranty_months: u32,
+    /// Policy applied to remaining warranty coverage when ownership is transferred.
+    pub warranty_transfer_policy: WarrantyTransferPolicy,
     /// None allows transfers without a batch cap; Some(0) disables transfers.
     pub max_transfers: Option<u32>,
     /// Optional per-batch warranty claim cap override.

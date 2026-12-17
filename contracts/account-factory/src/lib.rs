@@ -29,9 +29,7 @@ pub struct AccountFactoryContract;
 #[contractimpl]
 impl AccountFactoryContract {
     pub fn __constructor(env: Env, admin: Address, account_wasm_hash: BytesN<32>) {
-        env.storage()
-            .instance()
-            .set(&FactoryDataKey::Admin, &admin);
+        env.storage().instance().set(&FactoryDataKey::Admin, &admin);
         env.storage()
             .instance()
             .set(&FactoryDataKey::AccountWasmHash, &account_wasm_hash);

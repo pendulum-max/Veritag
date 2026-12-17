@@ -4,7 +4,7 @@ use soroban_sdk::{
 
 use crate::types::{
     Batch, BatchStatus, Brand, BrandActionProposal, BrandAdminConfig, Claim, Config, RecallInfo,
-    ServiceCenter, TransferOffer, Unit, UnitRetirement, SECONDS_PER_MONTH,
+    ServiceCenter, TransferOffer, Unit, UnitRetirement, WarrantyTransferPolicy, SECONDS_PER_MONTH,
 };
 
 /// Storage layout used before optional expiration was introduced.
@@ -272,6 +272,10 @@ pub fn get_batch(env: &Env, brand: &Address, batch_id: &BytesN<32>) -> Option<Ba
     let max_claims_key = Symbol::new(env, "max_claims");
     if !fields.contains_key(max_claims_key.clone()) {
         fields.set(max_claims_key, None::<u32>.into_val(env));
+    }
+    let policy_key = Symbol::new(env, "warranty_transfer_policy");
+    if !fields.contains_key(policy_key.clone()) {
+        fields.set(policy_key, WarrantyTransferPolicy::Full.into_val(env));
     }
     let normalized: Val = fields.into_val(env);
     let mut batch = Batch::try_from_val(env, &normalized).expect("invalid batch storage");

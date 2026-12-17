@@ -526,3 +526,197 @@ fn test_nonce_replay_rejects_assertion_with_multiple_nonce_challenges() {
     );
     assert_eq!(client.get_nonce(), 0);
 }
+
+const REFERENCE_B64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+struct TestRng(u64);
+
+impl TestRng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        let mut state = self.0;
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        self.0 = state;
+        state
+    }
+
+    fn fill_32(&mut self) -> [u8; 32] {
+        let mut bytes = [0u8; 32];
+        for chunk in bytes.chunks_mut(8) {
+            let value = self.next_u64().to_le_bytes();
+            chunk.copy_from_slice(&value[..chunk.len()]);
+        }
+        bytes
+    }
+}
+
+fn reference_base64url(input: &[u8]) -> std::vec::Vec<u8> {
+    let mut out = std::vec::Vec::with_capacity((input.len() * 4).div_ceil(3));
+    let mut accumulator = 0u32;
+    let mut bit_count = 0u32;
+    for byte in input {
+        accumulator = (accumulator << 8) | u32::from(*byte);
+        bit_count += 8;
+        while bit_count >= 6 {
+            bit_count -= 6;
+            out.push(REFERENCE_B64URL_ALPHABET[((accumulator >> bit_count) & 0x3f) as usize]);
+        }
+    }
+    if bit_count > 0 {
+        out.push(REFERENCE_B64URL_ALPHABET[((accumulator << (6 - bit_count)) & 0x3f) as usize]);
+    }
+    out
+}
+
+#[test]
+fn test_encode_base64url_32_known_vectors_and_single_bit_inputs() {
+    assert_eq!(encode_base64url_32(&[0u8; 32]), [b'A'; 43]);
+    let mut all_ones = [b'_'; 43];
+    all_ones[42] = b'8';
+    assert_eq!(encode_base64url_32(&[0xffu8; 32]), all_ones);
+
+    for bit in 0..256usize {
+        let mut input = [0u8; 32];
+        input[bit / 8] = 1 << (7 - (bit % 8));
+        let expected = reference_base64url(&input);
+        assert_eq!(encode_base64url_32(&input).as_slice(), expected.as_slice());
+    }
+
+    for bit in 0..256usize {
+        let mut input = [0xffu8; 32];
+        input[bit / 8] &= !(1 << (7 - (bit % 8)));
+        let expected = reference_base64url(&input);
+        assert_eq!(encode_base64url_32(&input).as_slice(), expected.as_slice());
+    }
+}
+
+#[test]
+fn test_encode_base64url_32_randomized_matches_reference() {
+    let mut rng = TestRng::new(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..512 {
+        let input = rng.fill_32();
+        let encoded = encode_base64url_32(&input);
+        let expected = reference_base64url(&input);
+        assert_eq!(encoded.as_slice(), expected.as_slice());
+        assert_eq!(encoded.len(), 43);
+        assert!(!encoded.contains(&b'='));
+        assert!(encoded
+            .iter()
+            .all(|byte| REFERENCE_B64URL_ALPHABET.contains(byte)));
+    }
+}
+
+#[test]
+fn test_contains_challenge_field_edges_and_rejections() {
+    let env = Env::default();
+    let challenge = [0x42u8; 32];
+    let expected = encode_base64url_32(&challenge);
+    let encoded = core::str::from_utf8(&expected).unwrap();
+
+    let minimal = std::format!(r#"{{"challenge":"{}"}}"#, encoded);
+    assert!(contains_challenge_field(
+        &Bytes::from_slice(&env, minimal.as_bytes()),
+        &expected
+    ));
+
+    let full = std::format!(
+        r#"{{"type":"webauthn.get","challenge":"{}","origin":"https://veritag.stellar.org","crossOrigin":false}}"#,
+        encoded
+    );
+    assert!(contains_challenge_field(
+        &Bytes::from_slice(&env, full.as_bytes()),
+        &expected
+    ));
+
+    let wrong_expected = encode_base64url_32(&[0x43u8; 32]);
+    assert!(!contains_challenge_field(
+        &Bytes::from_slice(&env, full.as_bytes()),
+        &wrong_expected
+    ));
+
+    let too_short = Bytes::from_slice(&env, br#"{"challenge":"short"}"#);
+    assert!(!contains_challenge_field(&too_short, &expected));
+
+    let missing_quote = std::format!(r#"{{"challenge":"{}"#, encoded);
+    assert!(!contains_challenge_field(
+        &Bytes::from_slice(&env, missing_quote.as_bytes()),
+        &expected
+    ));
+
+    let trailing_char = std::format!(r#"{{"challenge":"{}A"}}"#, encoded);
+    assert!(!contains_challenge_field(
+        &Bytes::from_slice(&env, trailing_char.as_bytes()),
+        &expected
+    ));
+
+    let duplicate = std::format!(r#"{{"challenge":"{0}","challenge":"{0}"}}"#, encoded);
+    assert!(!contains_challenge_field(
+        &Bytes::from_slice(&env, duplicate.as_bytes()),
+        &expected
+    ));
+
+    let nested = std::format!(r#"{{"wrapper":{{"challenge":"{}"}}}}"#, encoded);
+    assert!(!contains_challenge_field(
+        &Bytes::from_slice(&env, nested.as_bytes()),
+        &expected
+    ));
+
+    let unbalanced = std::format!(r#"{{"challenge":"{}""#, encoded);
+    assert!(!contains_challenge_field(
+        &Bytes::from_slice(&env, unbalanced.as_bytes()),
+        &expected
+    ));
+
+    let unclosed_string = std::format!(r#"{{"note":"unterminated,"challenge":"{}"}}"#, encoded);
+    assert!(!contains_challenge_field(
+        &Bytes::from_slice(&env, unclosed_string.as_bytes()),
+        &expected
+    ));
+}
+
+#[test]
+fn test_contains_challenge_field_randomized_round_trips_and_mutations() {
+    let env = Env::default();
+    let mut rng = TestRng::new(0x243f_6a88_85a3_08d3);
+
+    for iteration in 0..128usize {
+        let challenge = rng.fill_32();
+        let expected = encode_base64url_32(&challenge);
+        let encoded = core::str::from_utf8(&expected).unwrap();
+
+        let mut json = std::string::String::from("{");
+        for field in 0..(iteration % 4) {
+            json.push_str(&std::format!("\"field{}\":{},\"", field, rng.next_u64()));
+        }
+        json.push_str(&std::format!("\"challenge\":\"{}\"", encoded));
+        for field in 0..((iteration / 4) % 4) {
+            json.push_str(&std::format!(",\"extra{}\":\"v{}\"", field, rng.next_u64()));
+        }
+        json.push('}');
+
+        assert!(contains_challenge_field(
+            &Bytes::from_slice(&env, json.as_bytes()),
+            &expected
+        ));
+
+        let mut wrong = expected;
+        let index = (rng.next_u64() as usize) % wrong.len();
+        wrong[index] = if wrong[index] == b'A' { b'B' } else { b'A' };
+        assert!(!contains_challenge_field(
+            &Bytes::from_slice(&env, json.as_bytes()),
+            &wrong
+        ));
+
+        let duplicate = std::format!(r#"{{"challenge":"{0}","challenge":"{0}"}}"#, encoded);
+        assert!(!contains_challenge_field(
+            &Bytes::from_slice(&env, duplicate.as_bytes()),
+            &expected
+        ));
+    }
+}

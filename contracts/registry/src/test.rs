@@ -1,20 +1,29 @@
 extern crate std;
 
+use account_factory::{AccountFactoryContract, AccountFactoryContractClient};
+use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
+use passkey_account::{AccountSignature, WebAuthnCredential};
+use sha2::{Digest, Sha256};
 use soroban_sdk::{
     events::Event,
     testutils::{
         storage::Persistent as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    Address, Bytes, BytesN, Env, IntoVal, String, Vec,
+    xdr::{
+        HashIdPreimage, HashIdPreimageSorobanAuthorizationWithAddress, InvokeContractArgs, Limits,
+        ScAddress, ScSymbol, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
+        SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, WriteXdr,
+    },
+    Address, Bytes, BytesN, Env, IntoVal, String, TryFromVal, Val, Vec,
 };
 
 use crate::{
     events::{BatchFrozen, BatchUnfrozen},
-    merkle::{compute_leaf, hash_pair, sha256_bytes, MAX_PROOF_DEPTH},
+    merkle::{compute_leaf, hash_pair, sha256_bytes, verify_proof, MAX_PROOF_DEPTH},
     storage::DataKey,
     types::{
-        ClaimOutcome, RegistryError, UnitStatus, VerifyStatus,
-        DEFAULT_MAX_CLAIMS_PER_UNIT, SECONDS_PER_MONTH,
+        BatchStatus, ClaimOutcome, RegistryError, UnitStatus, VerifyStatus, WarrantyTransferPolicy,
+        DEFAULT_MAX_CLAIMS_PER_UNIT, SECONDS_PER_MONTH, TRANSFER_COOLDOWN_SECONDS,
     },
     VeritagRegistry, VeritagRegistryClient,
 };
@@ -198,8 +207,17 @@ fn test_brand_registration_verification_and_key_rotation() {
     let root = f.hash_str("ROOT");
     let meta = f.hash_str("META");
     assert_eq!(
-        f.client
-            .try_commit_batch(&f.brand, &batch_id, &root, &24, &meta, &100, &None, &None),
+        f.client.try_commit_batch(
+            &f.brand,
+            &batch_id,
+            &root,
+            &24,
+            &meta,
+            &100,
+            &None,
+            &None,
+            &WarrantyTransferPolicy::Full,
+        ),
         Err(Ok(RegistryError::BrandNotVerified))
     );
     assert_eq!(
@@ -217,8 +235,17 @@ fn test_brand_registration_verification_and_key_rotation() {
     f.client.rotate_brand_admin(&f.brand, &rotated_signer);
     assert_eq!(f.client.get_brand(&f.brand).unwrap().admin, rotated_signer);
 
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &24, &meta, &100, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &24,
+        &meta,
+        &100,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     assert!(f.client.get_batch(&f.brand, &batch_id).is_some());
 }
 
@@ -241,7 +268,8 @@ fn test_merkle_batch_commit_and_lazy_activation() {
             &meta_hash,
             &0,
             &None,
-            &None
+            &None,
+            &WarrantyTransferPolicy::Full
         ),
         Err(Ok(RegistryError::InvalidInput))
     );
@@ -255,6 +283,7 @@ fn test_merkle_batch_commit_and_lazy_activation() {
         &5,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
 
     // Duplicate batch rejected
@@ -267,7 +296,8 @@ fn test_merkle_batch_commit_and_lazy_activation() {
             &meta_hash,
             &5,
             &None,
-            &None
+            &None,
+            &WarrantyTransferPolicy::Full
         ),
         Err(Ok(RegistryError::BatchExists))
     );
@@ -362,6 +392,154 @@ fn test_merkle_batch_commit_and_lazy_activation() {
     assert_eq!(f.client.get_unit(&unit_id).unwrap().duplicate_attempts, 1);
 }
 
+fn deterministic_bytes32(state: &mut u64) -> [u8; 32] {
+    let mut output = [0u8; 32];
+    for chunk in output.chunks_mut(8) {
+        *state ^= *state << 13;
+        *state ^= *state >> 7;
+        *state ^= *state << 17;
+        chunk.copy_from_slice(&state.to_le_bytes()[..chunk.len()]);
+    }
+    output
+}
+
+fn build_test_merkle_tree(
+    env: &Env,
+    leaves: &[BytesN<32>],
+) -> (BytesN<32>, std::vec::Vec<Vec<BytesN<32>>>) {
+    let mut layers: std::vec::Vec<std::vec::Vec<BytesN<32>>> = std::vec![leaves.to_vec()];
+    while layers.last().unwrap().len() > 1 {
+        let current = layers.last().unwrap();
+        let mut next = std::vec::Vec::new();
+        let mut index = 0usize;
+        while index < current.len() {
+            let left = &current[index];
+            let right = if index + 1 < current.len() {
+                &current[index + 1]
+            } else {
+                &current[index]
+            };
+            next.push(hash_pair(env, left, right));
+            index += 2;
+        }
+        layers.push(next);
+    }
+
+    let root = layers.last().unwrap()[0].clone();
+    let mut proofs = std::vec::Vec::with_capacity(leaves.len());
+    for leaf_index in 0..leaves.len() {
+        let mut proof = Vec::new(env);
+        let mut index = leaf_index;
+        for layer in layers.iter().take(layers.len() - 1) {
+            let sibling = if index % 2 == 0 {
+                if index + 1 < layer.len() {
+                    index + 1
+                } else {
+                    index
+                }
+            } else {
+                index - 1
+            };
+            proof.push_back(layer[sibling].clone());
+            index /= 2;
+        }
+        proofs.push(proof);
+    }
+    (root, proofs)
+}
+
+#[test]
+fn test_merkle_verify_proof_properties_for_sizes_one_through_sixty_four() {
+    let env = Env::default();
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+
+    for size in 1..=64usize {
+        let leaves: std::vec::Vec<BytesN<32>> = (0..size)
+            .map(|_| BytesN::from_array(&env, &deterministic_bytes32(&mut state)))
+            .collect();
+        let (root, proofs) = build_test_merkle_tree(&env, &leaves);
+
+        assert_eq!(proofs.len(), size);
+        for (index, leaf) in leaves.iter().enumerate() {
+            let proof = &proofs[index];
+            assert!(verify_proof(&env, &root, leaf, proof));
+
+            let mut flipped_leaf_bytes = leaf.to_array();
+            flipped_leaf_bytes[index % 32] ^= 1 << (index % 8);
+            let flipped_leaf = BytesN::from_array(&env, &flipped_leaf_bytes);
+            assert!(!verify_proof(&env, &root, &flipped_leaf, proof));
+
+            let mut flipped_root_bytes = root.to_array();
+            flipped_root_bytes[(index + 7) % 32] ^= 0x80;
+            let flipped_root = BytesN::from_array(&env, &flipped_root_bytes);
+            assert!(!verify_proof(&env, &flipped_root, leaf, proof));
+
+            if proof.is_empty() {
+                assert_eq!(size, 1);
+                assert_eq!(root, *leaf);
+            } else {
+                let mut tampered = proof.clone();
+                let proof_index = (index % (tampered.len() as usize)) as u32;
+                let mut sibling = tampered.get(proof_index).unwrap().to_array();
+                sibling[(index + 3) % 32] ^= 0x01;
+                tampered.set(proof_index, BytesN::from_array(&env, &sibling));
+                assert!(!verify_proof(&env, &root, leaf, &tampered));
+            }
+        }
+    }
+}
+
+#[test]
+fn test_merkle_verify_proof_depth_zero_max_depth_and_bit_flips() {
+    let env = Env::default();
+    let leaf_byte = [0x11u8; 32];
+    let leaf = BytesN::from_array(&env, &leaf_byte);
+    let empty_proof = Vec::new(&env);
+
+    assert!(verify_proof(&env, &leaf, &leaf, &empty_proof));
+    let mut different_leaf_bytes = leaf_byte;
+    different_leaf_bytes[0] ^= 0x01;
+    assert!(!verify_proof(
+        &env,
+        &leaf,
+        &BytesN::from_array(&env, &different_leaf_bytes),
+        &empty_proof
+    ));
+
+    let mut state = 0x243f_6a88_85a3_08d3u64;
+    let mut proof = Vec::new(&env);
+    let mut computed = leaf_byte;
+    for _ in 0..MAX_PROOF_DEPTH {
+        let sibling = BytesN::from_array(&env, &deterministic_bytes32(&mut state));
+        computed = hash_pair(&env, &BytesN::from_array(&env, &computed), &sibling).to_array();
+        proof.push_back(sibling);
+    }
+    let root = BytesN::from_array(&env, &computed);
+    assert_eq!(proof.len(), MAX_PROOF_DEPTH);
+    assert!(verify_proof(&env, &root, &leaf, &proof));
+
+    for position in 0..(MAX_PROOF_DEPTH as usize) {
+        let mut tampered = proof.clone();
+        let mut sibling = tampered.get(position as u32).unwrap().to_array();
+        sibling[position % 32] ^= 1 << (position % 8);
+        tampered.set(position as u32, BytesN::from_array(&env, &sibling));
+        assert!(!verify_proof(&env, &root, &leaf, &tampered));
+    }
+
+    let mut flipped_leaf_bytes = leaf_byte;
+    flipped_leaf_bytes[31] ^= 0x01;
+    assert!(!verify_proof(
+        &env,
+        &root,
+        &BytesN::from_array(&env, &flipped_leaf_bytes),
+        &proof
+    ));
+
+    let mut too_deep = proof.clone();
+    too_deep.push_back(BytesN::from_array(&env, &[0u8; 32]));
+    assert!(!verify_proof(&env, &root, &leaf, &too_deep));
+}
+
 #[test]
 fn test_resale_transfer_offer_redeem_expiry_and_cancel() {
     let f = TestFixture::setup();
@@ -379,6 +557,7 @@ fn test_resale_transfer_offer_redeem_expiry_and_cancel() {
         &2,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
 
     let (ref serial0, ref secret0, _, ref proof0) = units[0];
@@ -443,7 +622,173 @@ fn test_resale_transfer_offer_redeem_expiry_and_cancel() {
     assert_eq!(updated.owner, f.bob);
     assert_eq!(updated.warranty_expiry, original_warranty_expiry);
     assert!(updated.warranty_valid);
+    assert_eq!(updated.transfer_count, 1);
     assert!(f.client.get_transfer_offer(&unit_id).is_none());
+}
+
+fn activate_policy_unit(
+    f: &TestFixture<'_>,
+    label: &str,
+    policy: WarrantyTransferPolicy,
+) -> BytesN<32> {
+    f.setup_verified_brand();
+    let batch_id = f.hash_str(&std::format!("POLICY-BATCH-{}", label));
+    let (root, units) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &24,
+        &f.hash_str("META"),
+        &1,
+        &None,
+        &None,
+        &policy,
+    );
+    f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    )
+}
+
+fn resale_unit(f: &TestFixture<'_>, unit_id: &BytesN<32>, code_label: &str, new_owner: &Address) {
+    let code = Bytes::from_slice(&f.env, code_label.as_bytes());
+    let code_hash = sha256_bytes(&f.env, &code);
+    let now = f.env.ledger().timestamp();
+    f.client
+        .create_transfer_offer(unit_id, &code_hash, &(now + 3600));
+    f.client.redeem_transfer(unit_id, &code, new_owner);
+}
+
+#[test]
+fn test_resale_transfer_full_policy_across_multiple_resales() {
+    let f = TestFixture::setup();
+    let unit_id = activate_policy_unit(&f, "FULL", WarrantyTransferPolicy::Full);
+    let initial_expiry = f.client.get_unit(&unit_id).unwrap().warranty_expiry;
+
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += SECONDS_PER_MONTH);
+    resale_unit(&f, &unit_id, "FULL-RESALE-1", &f.bob);
+    let first = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(first.owner, f.bob);
+    assert_eq!(first.warranty_expiry, initial_expiry);
+    assert_eq!(first.transfer_count, 1);
+
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += SECONDS_PER_MONTH);
+    resale_unit(&f, &unit_id, "FULL-RESALE-2", &f.alice);
+    let second = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(second.owner, f.alice);
+    assert_eq!(second.warranty_expiry, initial_expiry);
+    assert_eq!(second.transfer_count, 2);
+    assert!(second.warranty_valid);
+}
+
+#[test]
+fn test_resale_transfer_void_on_resale_policy_across_multiple_resales() {
+    let f = TestFixture::setup();
+    let unit_id = activate_policy_unit(&f, "VOID", WarrantyTransferPolicy::VoidOnResale);
+
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += SECONDS_PER_MONTH);
+    let first_resale_at = f.env.ledger().timestamp();
+    resale_unit(&f, &unit_id, "VOID-RESALE-1", &f.bob);
+    let first = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(first.warranty_expiry, first_resale_at.saturating_sub(1));
+    assert!(!first.warranty_valid);
+    assert!(!f.client.is_warranty_valid(&unit_id));
+    assert_eq!(
+        f.client.try_file_claim(&unit_id, &f.service_center),
+        Err(Ok(RegistryError::WarrantyExpired))
+    );
+
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += SECONDS_PER_MONTH);
+    let second_resale_at = f.env.ledger().timestamp();
+    resale_unit(&f, &unit_id, "VOID-RESALE-2", &f.alice);
+    let second = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(second.owner, f.alice);
+    assert_eq!(second.warranty_expiry, second_resale_at.saturating_sub(1));
+    assert_eq!(second.transfer_count, 2);
+    assert!(!second.warranty_valid);
+    assert!(!f.client.is_warranty_valid(&unit_id));
+}
+
+#[test]
+fn test_resale_transfer_cap_remaining_months_policy_across_multiple_resales() {
+    let f = TestFixture::setup();
+    let unit_id = activate_policy_unit(&f, "CAP", WarrantyTransferPolicy::CapRemainingMonths(6));
+    let activation = f.client.get_unit(&unit_id).unwrap().activated_at;
+
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += SECONDS_PER_MONTH);
+    let first_resale_at = f.env.ledger().timestamp();
+    resale_unit(&f, &unit_id, "CAP-RESALE-1", &f.bob);
+    let first = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(
+        first.warranty_expiry,
+        first_resale_at + 6 * SECONDS_PER_MONTH
+    );
+    assert!(first.warranty_expiry < activation + 24 * SECONDS_PER_MONTH);
+    assert!(first.warranty_valid);
+    assert_eq!(first.transfer_count, 1);
+
+    // Extending coverage does not bypass the cap on the next resale.
+    f.client.extend_warranty(&f.brand, &unit_id, &6);
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += SECONDS_PER_MONTH);
+    let second_resale_at = f.env.ledger().timestamp();
+    resale_unit(&f, &unit_id, "CAP-RESALE-2", &f.alice);
+    let second = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(second.owner, f.alice);
+    assert_eq!(
+        second.warranty_expiry,
+        second_resale_at + 6 * SECONDS_PER_MONTH
+    );
+    assert_eq!(second.transfer_count, 2);
+    assert!(second.warranty_valid);
+}
+
+#[test]
+fn test_legacy_batch_backfills_full_warranty_transfer_policy() {
+    use soroban_sdk::{Map, Symbol};
+
+    let f = TestFixture::setup();
+    let unit_id = activate_policy_unit(&f, "LEGACY-POLICY", WarrantyTransferPolicy::VoidOnResale);
+    let unit = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(unit.batch_id.len(), 32);
+
+    let batch_id = unit.batch_id;
+    let batch = f.client.get_batch(&f.brand, &batch_id).unwrap();
+    assert_eq!(
+        batch.warranty_transfer_policy,
+        WarrantyTransferPolicy::VoidOnResale
+    );
+    let value: Val = batch.into_val(&f.env);
+    let mut fields = Map::<Symbol, Val>::try_from_val(&f.env, &value).unwrap();
+    fields.remove(Symbol::new(&f.env, "warranty_transfer_policy"));
+    f.env.as_contract(&f.contract_id, || {
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::Batch(f.brand.clone(), batch_id.clone()), &fields);
+    });
+
+    let restored = f.client.get_batch(&f.brand, &batch_id).unwrap();
+    assert_eq!(
+        restored.warranty_transfer_policy,
+        WarrantyTransferPolicy::Full
+    );
 }
 
 #[test]
@@ -464,6 +809,7 @@ fn test_warranty_boundary_and_claims_workflow() {
         &2,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
 
     let (ref serial0, ref secret0, _, ref proof0) = units[0];
@@ -552,6 +898,7 @@ fn test_flag_unit_and_recall_batch_across_entrypoints() {
         &3,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
 
     // Activate unit 0 and unit 1; leave unit 2 unactivated
@@ -637,6 +984,7 @@ fn test_ttl_extension_and_strict_authorization() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
 
     let unit_id = f.client.activate(
@@ -712,6 +1060,7 @@ fn test_batch_expiration() {
         &3,
         &Some(expiry),
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert_eq!(
         f.client.get_batch(&f.brand, &batch_id).unwrap().status,
@@ -788,14 +1137,24 @@ fn test_batch_expiration_invalid_commit_and_no_expiry() {
                 &meta,
                 &1,
                 &Some(expiry),
-                &None
+                &None,
+                &WarrantyTransferPolicy::Full
             ),
             Err(Ok(RegistryError::InvalidInput))
         );
         assert!(f.client.get_batch(&f.brand, &batch_id).is_none());
     }
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &meta, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &meta,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     assert_eq!(
         f.client.get_batch(&f.brand, &batch_id).unwrap().expires_at,
         None
@@ -864,6 +1223,7 @@ fn activate_warranty_unit(f: &TestFixture<'_>, warranty_months: u32) -> BytesN<3
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     f.client.activate(
         &f.brand,
@@ -1095,6 +1455,7 @@ fn test_merged_batch_metadata_and_expiration_storage() {
         &1,
         &Some(expiry),
         &Some(metadata.clone()),
+        &WarrantyTransferPolicy::Full,
     );
     let batch = f.client.get_batch(&f.brand, &batch_id).unwrap();
     assert_eq!(batch.expires_at, Some(expiry));
@@ -1204,6 +1565,7 @@ fn test_freeze_and_unfreeze_batch() {
         &2,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert!(!f.client.get_batch(&f.brand, &batch_id).unwrap().frozen);
 
@@ -1286,8 +1648,17 @@ fn test_freeze_requires_current_brand_admin() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("BATCH-FREEZE-AUTH");
     let root = f.hash_str("ROOT");
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     f.client.rotate_brand_admin(&f.brand, &f.bob);
 
     for method in ["freeze_batch", "unfreeze_batch"] {
@@ -1351,8 +1722,17 @@ fn test_freeze_missing_batch_and_permanent_recall() {
         Err(Ok(RegistryError::BrandNotFound))
     );
     let (root, units) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     let unit_id = f.client.activate(
         &f.brand,
         &batch_id,
@@ -1407,6 +1787,7 @@ fn test_freeze_legacy_batch_preserves_expiration() {
         &2,
         &Some(expiry),
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     let batch = f.client.get_batch(&f.brand, &batch_id).unwrap();
     let value: Val = batch.into_val(&f.env);
@@ -1480,6 +1861,7 @@ fn test_freeze_requires_multisig_approval() {
         &1,
         &None,
         &Some(metadata.clone()),
+        &WarrantyTransferPolicy::Full,
     );
     f.client.configure_brand_admins(
         &f.brand,
@@ -1527,8 +1909,17 @@ fn test_freeze_preserves_unit_retirement_guard() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("RETIRED-FREEZE");
     let (root, units) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     let unit_id = f.client.activate(
         &f.brand,
         &batch_id,
@@ -1554,4 +1945,1423 @@ fn test_freeze_preserves_unit_retirement_guard() {
         f.client.try_file_claim(&unit_id, &f.service_center),
         Err(Ok(RegistryError::UnitRetired))
     );
+}
+
+fn set_mock_auths_for(
+    env: &Env,
+    contract_id: &Address,
+    fn_name: &str,
+    args: Vec<soroban_sdk::Val>,
+    signers: &[&Address],
+) {
+    let invoke = MockAuthInvoke {
+        contract: contract_id,
+        fn_name,
+        args,
+        sub_invokes: &[],
+    };
+    let auths: std::vec::Vec<MockAuth<'_>> = signers
+        .iter()
+        .map(|address| MockAuth {
+            address,
+            invoke: &invoke,
+        })
+        .collect();
+    env.mock_auths(&auths);
+}
+
+#[test]
+fn test_strict_auth_init() {
+    let env = Env::default();
+    let admin = Address::generate(&env);
+    let attacker = Address::generate(&env);
+    let contract_id = env.register(VeritagRegistry, ());
+    let client = VeritagRegistryClient::new(&env, &contract_id);
+    let args: Vec<soroban_sdk::Val> = (admin.clone(),).into_val(&env);
+
+    set_mock_auths_for(&env, &contract_id, "init", args.clone(), &[&attacker]);
+    assert!(client.try_init(&admin).is_err());
+    assert!(client.get_config().is_none());
+
+    set_mock_auths_for(&env, &contract_id, "init", args, &[&admin]);
+    client.init(&admin);
+    assert_eq!(client.get_config().unwrap().admin, admin);
+}
+
+#[test]
+fn test_strict_auth_registry_admin_controls() {
+    let f = TestFixture::setup();
+    let attacker = Address::generate(&f.env);
+
+    let set_claims_args: Vec<soroban_sdk::Val> = (4u32,).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "set_max_claims_per_unit",
+        set_claims_args.clone(),
+        &[&attacker],
+    );
+    assert!(f.client.try_set_max_claims_per_unit(&4).is_err());
+    assert_eq!(
+        f.client.get_config().unwrap().max_claims_per_unit,
+        DEFAULT_MAX_CLAIMS_PER_UNIT
+    );
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "set_max_claims_per_unit",
+        set_claims_args,
+        &[&f.admin],
+    );
+    f.client.set_max_claims_per_unit(&4);
+    assert_eq!(f.client.get_config().unwrap().max_claims_per_unit, 4);
+
+    let new_admin = Address::generate(&f.env);
+    let rotate_args: Vec<soroban_sdk::Val> = (new_admin.clone(),).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "rotate_admin",
+        rotate_args.clone(),
+        &[&f.admin],
+    );
+    assert!(f.client.try_rotate_admin(&new_admin).is_err());
+    assert_eq!(f.client.get_config().unwrap().admin, f.admin);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "rotate_admin",
+        rotate_args.clone(),
+        &[&new_admin],
+    );
+    assert!(f.client.try_rotate_admin(&new_admin).is_err());
+    assert_eq!(f.client.get_config().unwrap().admin, f.admin);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "rotate_admin",
+        rotate_args,
+        &[&f.admin, &new_admin],
+    );
+    f.client.rotate_admin(&new_admin);
+    assert_eq!(f.client.get_config().unwrap().admin, new_admin);
+}
+
+#[test]
+fn test_strict_auth_brand_profile_entrypoints() {
+    use crate::types::BrandAdminConfig;
+
+    let f = TestFixture::setup();
+    let attacker = Address::generate(&f.env);
+    let domain = String::from_str(&f.env, "strict-auth.example");
+
+    let register_args: Vec<soroban_sdk::Val> = (f.brand.clone(), domain.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "register_brand",
+        register_args.clone(),
+        &[&attacker],
+    );
+    assert!(f.client.try_register_brand(&f.brand, &domain).is_err());
+    assert!(f.client.get_brand(&f.brand).is_none());
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "register_brand",
+        register_args,
+        &[&f.brand],
+    );
+    f.client.register_brand(&f.brand, &domain);
+    assert!(!f.client.get_brand(&f.brand).unwrap().verified);
+
+    let verify_args: Vec<soroban_sdk::Val> = (f.brand.clone(),).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "verify_brand",
+        verify_args.clone(),
+        &[&f.brand],
+    );
+    assert!(f.client.try_verify_brand(&f.brand).is_err());
+    assert!(!f.client.get_brand(&f.brand).unwrap().verified);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "verify_brand",
+        verify_args,
+        &[&f.admin],
+    );
+    f.client.verify_brand(&f.brand);
+    assert!(f.client.get_brand(&f.brand).unwrap().verified);
+
+    let new_admin = Address::generate(&f.env);
+    let rotate_args: Vec<soroban_sdk::Val> = (f.brand.clone(), new_admin.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "rotate_brand_admin",
+        rotate_args.clone(),
+        &[&f.brand],
+    );
+    assert!(f
+        .client
+        .try_rotate_brand_admin(&f.brand, &new_admin)
+        .is_err());
+    assert_eq!(f.client.get_brand(&f.brand).unwrap().admin, f.brand);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "rotate_brand_admin",
+        rotate_args.clone(),
+        &[&new_admin],
+    );
+    assert!(f
+        .client
+        .try_rotate_brand_admin(&f.brand, &new_admin)
+        .is_err());
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "rotate_brand_admin",
+        rotate_args,
+        &[&f.brand, &new_admin],
+    );
+    f.client.rotate_brand_admin(&f.brand, &new_admin);
+    assert_eq!(f.client.get_brand(&f.brand).unwrap().admin, new_admin);
+
+    let config = BrandAdminConfig {
+        admins: Vec::from_array(&f.env, [new_admin.clone()]),
+        threshold: 1,
+    };
+    let configure_args: Vec<soroban_sdk::Val> = (f.brand.clone(), config.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "configure_brand_admins",
+        configure_args.clone(),
+        &[&f.brand],
+    );
+    assert!(f
+        .client
+        .try_configure_brand_admins(&f.brand, &config)
+        .is_err());
+    assert_eq!(f.client.get_brand(&f.brand).unwrap().admin, new_admin);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "configure_brand_admins",
+        configure_args,
+        &[&new_admin],
+    );
+    f.client.configure_brand_admins(&f.brand, &config);
+    assert_eq!(f.client.get_brand_admin_config(&f.brand), Some(config));
+}
+
+#[test]
+fn test_strict_auth_governance_entrypoints() {
+    use crate::types::{BrandAction, BrandAdminConfig};
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let new_center = Address::generate(&f.env);
+    f.client.configure_brand_admins(
+        &f.brand,
+        &BrandAdminConfig {
+            admins: Vec::from_array(&f.env, [f.brand.clone(), f.bob.clone()]),
+            threshold: 2,
+        },
+    );
+
+    let action = BrandAction::RegisterServiceCenter(new_center.clone());
+    let propose_args: Vec<soroban_sdk::Val> =
+        (f.brand.clone(), f.brand.clone(), action.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "propose_brand_action",
+        propose_args.clone(),
+        &[&f.alice],
+    );
+    assert!(f
+        .client
+        .try_propose_brand_action(&f.brand, &f.brand, &action)
+        .is_err());
+    assert_eq!(f.client.get_brand_action(&f.brand, &0), None);
+
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "propose_brand_action",
+        propose_args,
+        &[&f.brand],
+    );
+    let proposal_id = f.client.propose_brand_action(&f.brand, &f.brand, &action);
+    assert_eq!(proposal_id, 0);
+    let proposal = f.client.get_brand_action(&f.brand, &proposal_id).unwrap();
+    assert!(!proposal.executed);
+    assert_eq!(proposal.approvals.len(), 1);
+
+    let approve_args: Vec<soroban_sdk::Val> =
+        (f.bob.clone(), f.brand.clone(), proposal_id).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "approve_brand_action",
+        approve_args.clone(),
+        &[&f.brand],
+    );
+    assert!(f
+        .client
+        .try_approve_brand_action(&f.bob, &f.brand, &proposal_id)
+        .is_err());
+    assert!(
+        !f.client
+            .get_brand_action(&f.brand, &proposal_id)
+            .unwrap()
+            .executed
+    );
+    assert!(!f.client.is_service_center(&f.brand, &new_center));
+
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "approve_brand_action",
+        approve_args,
+        &[&f.bob],
+    );
+    assert!(f
+        .client
+        .approve_brand_action(&f.bob, &f.brand, &proposal_id));
+    assert!(f.client.is_service_center(&f.brand, &new_center));
+}
+
+#[test]
+fn test_strict_auth_service_center_entrypoints() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let new_center = Address::generate(&f.env);
+    let attacker = Address::generate(&f.env);
+
+    let register_args: Vec<soroban_sdk::Val> =
+        (f.brand.clone(), new_center.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "register_service_center",
+        register_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_register_service_center(&f.brand, &new_center)
+        .is_err());
+    assert!(!f.client.is_service_center(&f.brand, &new_center));
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "register_service_center",
+        register_args,
+        &[&f.brand],
+    );
+    f.client.register_service_center(&f.brand, &new_center);
+    assert!(f.client.is_service_center(&f.brand, &new_center));
+
+    let tier_args: Vec<soroban_sdk::Val> =
+        (f.brand.clone(), f.service_center.clone(), 2u32).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "update_service_center_tier",
+        tier_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_update_service_center_tier(&f.brand, &f.service_center, &2)
+        .is_err());
+    assert_eq!(
+        f.client
+            .get_service_center(&f.brand, &f.service_center)
+            .unwrap()
+            .tier,
+        3
+    );
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "update_service_center_tier",
+        tier_args,
+        &[&f.brand],
+    );
+    f.client
+        .update_service_center_tier(&f.brand, &f.service_center, &2);
+    assert_eq!(
+        f.client
+            .get_service_center(&f.brand, &f.service_center)
+            .unwrap()
+            .tier,
+        2
+    );
+
+    let revoke_args: Vec<soroban_sdk::Val> =
+        (f.brand.clone(), f.service_center.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "revoke_service_center",
+        revoke_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_revoke_service_center(&f.brand, &f.service_center)
+        .is_err());
+    assert!(f.client.is_service_center(&f.brand, &f.service_center));
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "revoke_service_center",
+        revoke_args,
+        &[&f.brand],
+    );
+    f.client.revoke_service_center(&f.brand, &f.service_center);
+    assert!(!f.client.is_service_center(&f.brand, &f.service_center));
+}
+
+#[test]
+fn test_strict_auth_batch_and_transfer_entrypoints() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let attacker = Address::generate(&f.env);
+    let batch_id = f.hash_str("STRICT-AUTH-BATCH");
+    let meta_hash = f.hash_str("STRICT-AUTH-META");
+    let (merkle_root, units) = f.build_sample_batch(1);
+
+    let commit_args: Vec<Val> = (
+        f.brand.clone(),
+        batch_id.clone(),
+        merkle_root.clone(),
+        12u32,
+        meta_hash.clone(),
+        1u64,
+        None::<u64>,
+        None::<BytesN<32>>,
+        WarrantyTransferPolicy::Full,
+    )
+        .into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "commit_batch",
+        commit_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_commit_batch(
+            &f.brand,
+            &batch_id,
+            &merkle_root,
+            &12,
+            &meta_hash,
+            &1,
+            &None,
+            &None,
+            &WarrantyTransferPolicy::Full,
+        )
+        .is_err());
+    assert!(f.client.get_batch(&f.brand, &batch_id).is_none());
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "commit_batch",
+        commit_args,
+        &[&f.brand],
+    );
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &12,
+        &meta_hash,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
+    assert!(f.client.get_batch(&f.brand, &batch_id).is_some());
+
+    let limit_args: Vec<Val> = (f.brand.clone(), batch_id.clone(), Some(2u32)).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "set_max_transfers",
+        limit_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_set_max_transfers(&f.brand, &batch_id, &Some(2))
+        .is_err());
+    assert_eq!(
+        f.client
+            .get_batch(&f.brand, &batch_id)
+            .unwrap()
+            .max_transfers,
+        None
+    );
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "set_max_transfers",
+        limit_args,
+        &[&f.brand],
+    );
+    f.client.set_max_transfers(&f.brand, &batch_id, &Some(2));
+    assert_eq!(
+        f.client
+            .get_batch(&f.brand, &batch_id)
+            .unwrap()
+            .max_transfers,
+        Some(2)
+    );
+
+    let (ref serial_hash, ref secret, _, ref proof) = units[0];
+    let activate_args: Vec<Val> = (
+        f.brand.clone(),
+        batch_id.clone(),
+        serial_hash.clone(),
+        proof.clone(),
+        secret.clone(),
+        f.alice.clone(),
+    )
+        .into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "activate",
+        activate_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_activate(&f.brand, &batch_id, serial_hash, proof, secret, &f.alice)
+        .is_err());
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "activate",
+        activate_args,
+        &[&f.alice],
+    );
+    let unit_id = f
+        .client
+        .activate(&f.brand, &batch_id, serial_hash, proof, secret, &f.alice);
+
+    let transfer_code = Bytes::from_slice(&f.env, b"STRICT-AUTH-TRANSFER");
+    let code_hash = sha256_bytes(&f.env, &transfer_code);
+    let expires_at = f.env.ledger().timestamp() + 3600;
+    let offer_args: Vec<Val> = (unit_id.clone(), code_hash.clone(), expires_at).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "create_transfer_offer",
+        offer_args,
+        &[&f.alice],
+    );
+    f.client
+        .create_transfer_offer(&unit_id, &code_hash, &expires_at);
+
+    let redeem_args: Vec<Val> =
+        (unit_id.clone(), transfer_code.clone(), f.bob.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "redeem_transfer",
+        redeem_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_redeem_transfer(&unit_id, &transfer_code, &f.bob)
+        .is_err());
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().owner, f.alice);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "redeem_transfer",
+        redeem_args,
+        &[&f.bob],
+    );
+    f.client.redeem_transfer(&unit_id, &transfer_code, &f.bob);
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().owner, f.bob);
+
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += TRANSFER_COOLDOWN_SECONDS);
+    let cancel_offer_code = Bytes::from_slice(&f.env, b"STRICT-CANCEL-OFFER");
+    let cancel_offer_hash = sha256_bytes(&f.env, &cancel_offer_code);
+    let cancel_expires_at = f.env.ledger().timestamp() + 3600;
+    let create_cancel_offer_args: Vec<Val> = (
+        unit_id.clone(),
+        cancel_offer_hash.clone(),
+        cancel_expires_at,
+    )
+        .into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "create_transfer_offer",
+        create_cancel_offer_args,
+        &[&f.bob],
+    );
+    f.client
+        .create_transfer_offer(&unit_id, &cancel_offer_hash, &cancel_expires_at);
+
+    let cancel_args: Vec<Val> = (unit_id.clone(),).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "cancel_transfer_offer",
+        cancel_args.clone(),
+        &[&attacker],
+    );
+    assert!(f.client.try_cancel_transfer_offer(&unit_id).is_err());
+    assert!(f.client.get_transfer_offer(&unit_id).is_some());
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "cancel_transfer_offer",
+        cancel_args,
+        &[&f.bob],
+    );
+    f.client.cancel_transfer_offer(&unit_id);
+    assert!(f.client.get_transfer_offer(&unit_id).is_none());
+}
+
+#[test]
+fn test_strict_auth_unit_lifecycle_and_safety_entrypoints() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let attacker = Address::generate(&f.env);
+    let batch_id = f.hash_str("STRICT-LIFECYCLE-BATCH");
+    let meta_hash = f.hash_str("STRICT-LIFECYCLE-META");
+    let (merkle_root, units) = f.build_sample_batch(4);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &12,
+        &meta_hash,
+        &4,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
+    let u0 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+    let u1 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[1].0,
+        &units[1].3,
+        &units[1].1,
+        &f.alice,
+    );
+    let u2 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[2].0,
+        &units[2].3,
+        &units[2].1,
+        &f.alice,
+    );
+    let u3 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[3].0,
+        &units[3].3,
+        &units[3].1,
+        &f.alice,
+    );
+
+    let cert_hash = f.hash_str("RETIRE-CERT");
+    let attacker_retire_args: Vec<Val> =
+        (attacker.clone(), u0.clone(), 1u32, cert_hash.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "retire_unit",
+        attacker_retire_args,
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_retire_unit(&attacker, &u0, &1, &cert_hash)
+        .is_err());
+    assert_eq!(f.client.get_unit(&u0).unwrap().status, UnitStatus::Active);
+
+    let owner_retire_args: Vec<Val> =
+        (f.alice.clone(), u0.clone(), 1u32, cert_hash.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "retire_unit",
+        owner_retire_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_retire_unit(&f.alice, &u0, &1, &cert_hash)
+        .is_err());
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "retire_unit",
+        owner_retire_args,
+        &[&f.alice],
+    );
+    f.client.retire_unit(&f.alice, &u0, &1, &cert_hash);
+    assert_eq!(f.client.get_unit(&u0).unwrap().status, UnitStatus::Retired);
+
+    let brand_retire_args: Vec<Val> =
+        (f.brand.clone(), u1.clone(), 2u32, cert_hash.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "retire_unit",
+        brand_retire_args,
+        &[&f.brand],
+    );
+    f.client.retire_unit(&f.brand, &u1, &2, &cert_hash);
+    assert_eq!(f.client.get_unit(&u1).unwrap().status, UnitStatus::Retired);
+
+    let flag_reason = f.hash_str("STRICT-FLAG-REASON");
+    let flag_args: Vec<Val> = (u2.clone(), flag_reason.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "flag_unit",
+        flag_args.clone(),
+        &[&attacker],
+    );
+    assert!(f.client.try_flag_unit(&u2, &flag_reason).is_err());
+    assert_eq!(f.client.get_unit(&u2).unwrap().status, UnitStatus::Active);
+    set_mock_auths_for(&f.env, &f.contract_id, "flag_unit", flag_args, &[&f.brand]);
+    f.client.flag_unit(&u2, &flag_reason);
+    assert_eq!(f.client.get_unit(&u2).unwrap().status, UnitStatus::Flagged);
+
+    let file_claim_args: Vec<Val> = (u3.clone(), f.service_center.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "file_claim",
+        file_claim_args.clone(),
+        &[&f.bob],
+    );
+    assert!(f.client.try_file_claim(&u3, &f.service_center).is_err());
+    assert_eq!(f.client.get_unit(&u3).unwrap().claims_used, 0);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "file_claim",
+        file_claim_args,
+        &[&f.alice],
+    );
+    let claim_id = f.client.file_claim(&u3, &f.service_center);
+    assert_eq!(claim_id, 1);
+
+    let report_hash = f.hash_str("STRICT-CLAIM-REPORT");
+    let resolve_args: Vec<Val> = (
+        u3.clone(),
+        claim_id,
+        ClaimOutcome::Approved,
+        report_hash.clone(),
+    )
+        .into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "resolve_claim",
+        resolve_args.clone(),
+        &[&f.alice],
+    );
+    assert!(f
+        .client
+        .try_resolve_claim(&u3, &claim_id, &ClaimOutcome::Approved, &report_hash)
+        .is_err());
+    assert_eq!(
+        f.client.get_claim(&u3, &claim_id).unwrap().outcome,
+        ClaimOutcome::Pending
+    );
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "resolve_claim",
+        resolve_args,
+        &[&f.service_center],
+    );
+    f.client
+        .resolve_claim(&u3, &claim_id, &ClaimOutcome::Approved, &report_hash);
+    assert_eq!(
+        f.client.get_claim(&u3, &claim_id).unwrap().outcome,
+        ClaimOutcome::Approved
+    );
+
+    let notice_hash = f.hash_str("STRICT-RECALL-NOTICE");
+    let recall_args: Vec<Val> =
+        (f.brand.clone(), batch_id.clone(), 2u32, notice_hash.clone()).into_val(&f.env);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "recall_batch",
+        recall_args.clone(),
+        &[&attacker],
+    );
+    assert!(f
+        .client
+        .try_recall_batch(&f.brand, &batch_id, &2, &notice_hash)
+        .is_err());
+    assert!(!f.client.get_batch(&f.brand, &batch_id).unwrap().recalled);
+    set_mock_auths_for(
+        &f.env,
+        &f.contract_id,
+        "recall_batch",
+        recall_args,
+        &[&f.brand],
+    );
+    f.client.recall_batch(&f.brand, &batch_id, &2, &notice_hash);
+    let recalled = f.client.get_batch(&f.brand, &batch_id).unwrap();
+    assert!(recalled.recalled);
+    let recall_info = f.client.get_batch_recall_info(&f.brand, &batch_id).unwrap();
+    assert_eq!(recall_info.severity, 2);
+    assert_eq!(recall_info.notice_hash, notice_hash);
+}
+
+#[test]
+fn test_set_max_transfers_cap_disable_and_uncap() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let batch_id = f.hash_str("TRANSFER-CAP-BATCH");
+    let (merkle_root, units) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &24,
+        &f.hash_str("TRANSFER-CAP-META"),
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
+    let unit_id = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+
+    f.client.set_max_transfers(&f.brand, &batch_id, &Some(0));
+    let disabled_code_hash = f.hash_str("TRANSFER-CAP-DISABLED");
+    let now = f.env.ledger().timestamp();
+    assert_eq!(
+        f.client
+            .try_create_transfer_offer(&unit_id, &disabled_code_hash, &(now + 3600)),
+        Err(Ok(RegistryError::TransferLimitReached))
+    );
+
+    f.client.set_max_transfers(&f.brand, &batch_id, &Some(1));
+    resale_unit(&f, &unit_id, "TRANSFER-CAP-RESALE-1", &f.bob);
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().transfer_count, 1);
+
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += TRANSFER_COOLDOWN_SECONDS);
+    let over_cap_hash = f.hash_str("TRANSFER-CAP-OVER");
+    assert_eq!(
+        f.client.try_create_transfer_offer(
+            &unit_id,
+            &over_cap_hash,
+            &(f.env.ledger().timestamp() + 3600)
+        ),
+        Err(Ok(RegistryError::TransferLimitReached))
+    );
+
+    f.client.set_max_transfers(&f.brand, &batch_id, &None);
+    let code = Bytes::from_slice(&f.env, b"TRANSFER-CAP-UNCAPPED");
+    let code_hash = sha256_bytes(&f.env, &code);
+    let now = f.env.ledger().timestamp();
+    f.client
+        .create_transfer_offer(&unit_id, &code_hash, &(now + 3600));
+    f.client.redeem_transfer(&unit_id, &code, &f.alice);
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().transfer_count, 2);
+
+    // A cap lowered after an offer is created is still enforced on redemption.
+    f.env
+        .ledger()
+        .with_mut(|li| li.timestamp += TRANSFER_COOLDOWN_SECONDS);
+    let lowered_code = Bytes::from_slice(&f.env, b"TRANSFER-CAP-LOWERED");
+    let lowered_hash = sha256_bytes(&f.env, &lowered_code);
+    let now = f.env.ledger().timestamp();
+    f.client
+        .create_transfer_offer(&unit_id, &lowered_hash, &(now + 3600));
+    f.client.set_max_transfers(&f.brand, &batch_id, &Some(2));
+    assert_eq!(
+        f.client
+            .try_redeem_transfer(&unit_id, &lowered_code, &f.bob),
+        Err(Ok(RegistryError::TransferLimitReached))
+    );
+    f.client.set_max_transfers(&f.brand, &batch_id, &Some(3));
+    f.client.redeem_transfer(&unit_id, &lowered_code, &f.bob);
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().transfer_count, 3);
+}
+
+#[test]
+fn test_transfer_cooldown_enforced_at_boundary() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let batch_id = f.hash_str("COOLDOWN-BATCH");
+    let (merkle_root, units) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &24,
+        &f.hash_str("COOLDOWN-META"),
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
+    let unit_id = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+    resale_unit(&f, &unit_id, "COOLDOWN-FIRST-RESALE", &f.bob);
+    let last_transferred_at = f.env.ledger().timestamp();
+    let code_hash = f.hash_str("COOLDOWN-OFFER");
+
+    assert_eq!(
+        f.client
+            .try_create_transfer_offer(&unit_id, &code_hash, &(last_transferred_at + 60_000)),
+        Err(Ok(RegistryError::TransferCooldownActive))
+    );
+
+    f.env.ledger().with_mut(|li| {
+        li.timestamp = last_transferred_at + TRANSFER_COOLDOWN_SECONDS - 1;
+    });
+    assert_eq!(
+        f.client.try_create_transfer_offer(
+            &unit_id,
+            &code_hash,
+            &(f.env.ledger().timestamp() + 3600)
+        ),
+        Err(Ok(RegistryError::TransferCooldownActive))
+    );
+
+    f.env.ledger().with_mut(|li| {
+        li.timestamp = last_transferred_at + TRANSFER_COOLDOWN_SECONDS;
+    });
+    let boundary = f.env.ledger().timestamp();
+    f.client
+        .create_transfer_offer(&unit_id, &code_hash, &(boundary + 3600));
+    assert!(f.client.get_transfer_offer(&unit_id).is_some());
+}
+
+#[test]
+fn test_service_center_tier_enforcement_and_revocation() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let tier1 = Address::generate(&f.env);
+    let tier2 = Address::generate(&f.env);
+    let tier3 = Address::generate(&f.env);
+    let revoked = Address::generate(&f.env);
+
+    for center in [&tier1, &tier2, &tier3, &revoked] {
+        f.client.register_service_center(&f.brand, center);
+    }
+    f.client.update_service_center_tier(&f.brand, &tier1, &1);
+    f.client.update_service_center_tier(&f.brand, &tier2, &2);
+    f.client.update_service_center_tier(&f.brand, &tier3, &3);
+
+    let batch_id = f.hash_str("SERVICE-TIER-BATCH");
+    let (merkle_root, units) = f.build_sample_batch(5);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &24,
+        &f.hash_str("SERVICE-TIER-META"),
+        &5,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
+    let unit0 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[0].0,
+        &units[0].3,
+        &units[0].1,
+        &f.alice,
+    );
+    let unit1 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[1].0,
+        &units[1].3,
+        &units[1].1,
+        &f.alice,
+    );
+    let unit2 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[2].0,
+        &units[2].3,
+        &units[2].1,
+        &f.alice,
+    );
+    let unit3 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[3].0,
+        &units[3].3,
+        &units[3].1,
+        &f.alice,
+    );
+    let unit4 = f.client.activate(
+        &f.brand,
+        &batch_id,
+        &units[4].0,
+        &units[4].3,
+        &units[4].1,
+        &f.alice,
+    );
+
+    let report = f.hash_str("SERVICE-TIER-REPORT");
+    let claim0 = f.client.file_claim(&unit0, &tier1);
+    assert_eq!(
+        f.client
+            .try_resolve_claim(&unit0, &claim0, &ClaimOutcome::Repaired, &report),
+        Err(Ok(RegistryError::ServiceCenterNotAuthorized))
+    );
+    assert_eq!(
+        f.client
+            .try_resolve_claim(&unit0, &claim0, &ClaimOutcome::Replaced, &report),
+        Err(Ok(RegistryError::ServiceCenterNotAuthorized))
+    );
+    f.client
+        .resolve_claim(&unit0, &claim0, &ClaimOutcome::Approved, &report);
+
+    let claim1 = f.client.file_claim(&unit1, &tier2);
+    assert_eq!(
+        f.client
+            .try_resolve_claim(&unit1, &claim1, &ClaimOutcome::Replaced, &report),
+        Err(Ok(RegistryError::ServiceCenterNotAuthorized))
+    );
+    f.client
+        .resolve_claim(&unit1, &claim1, &ClaimOutcome::Repaired, &report);
+
+    let claim2 = f.client.file_claim(&unit2, &tier3);
+    f.client
+        .resolve_claim(&unit2, &claim2, &ClaimOutcome::Replaced, &report);
+    assert_eq!(
+        f.client.get_unit(&unit2).unwrap().status,
+        UnitStatus::Retired
+    );
+
+    let claim3 = f.client.file_claim(&unit3, &revoked);
+    f.client.revoke_service_center(&f.brand, &revoked);
+    assert!(!f.client.is_service_center(&f.brand, &revoked));
+    assert_eq!(
+        f.client
+            .try_resolve_claim(&unit3, &claim3, &ClaimOutcome::Approved, &report),
+        Err(Ok(RegistryError::ServiceCenterNotAuthorized))
+    );
+
+    assert_eq!(
+        f.client.try_file_claim(&unit4, &revoked),
+        Err(Ok(RegistryError::ServiceCenterNotAuthorized))
+    );
+    f.client.update_service_center_tier(&f.brand, &revoked, &3);
+    assert!(!f.client.is_service_center(&f.brand, &revoked));
+    assert_eq!(
+        f.client.try_file_claim(&unit4, &revoked),
+        Err(Ok(RegistryError::ServiceCenterNotAuthorized))
+    );
+}
+
+#[test]
+fn test_recall_severity_bounds_and_recall_info() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let (merkle_root, _) = f.build_sample_batch(1);
+    let meta_hash = f.hash_str("RECALL-SEVERITY-META");
+    let batch_ids = [
+        f.hash_str("RECALL-SEVERITY-1"),
+        f.hash_str("RECALL-SEVERITY-2"),
+        f.hash_str("RECALL-SEVERITY-3"),
+    ];
+    for batch_id in &batch_ids {
+        f.client.commit_batch(
+            &f.brand,
+            batch_id,
+            &merkle_root,
+            &12,
+            &meta_hash,
+            &1,
+            &None,
+            &None,
+            &WarrantyTransferPolicy::Full,
+        );
+    }
+    let notice_hash = f.hash_str("RECALL-SEVERITY-NOTICE");
+
+    for invalid_severity in [0u32, 4] {
+        assert_eq!(
+            f.client
+                .try_recall_batch(&f.brand, &batch_ids[0], &invalid_severity, &notice_hash),
+            Err(Ok(RegistryError::InvalidInput))
+        );
+    }
+    assert!(
+        !f.client
+            .get_batch(&f.brand, &batch_ids[0])
+            .unwrap()
+            .recalled
+    );
+    assert!(f
+        .client
+        .get_batch_recall_info(&f.brand, &batch_ids[0])
+        .is_none());
+
+    for (index, severity) in [1u32, 2, 3].into_iter().enumerate() {
+        let batch_id = &batch_ids[index];
+        f.client
+            .recall_batch(&f.brand, batch_id, &severity, &notice_hash);
+        let batch = f.client.get_batch(&f.brand, batch_id).unwrap();
+        assert!(batch.recalled);
+        assert_eq!(batch.status, BatchStatus::Recalled);
+        let info = f.client.get_batch_recall_info(&f.brand, batch_id).unwrap();
+        assert_eq!(info.severity, severity);
+        assert_eq!(info.notice_hash, notice_hash);
+        assert_eq!(info.recalled_at, f.env.ledger().timestamp());
+    }
+}
+
+#[test]
+fn test_admin_generation_invalidates_stale_multisig_proposal() {
+    use crate::types::{BrandAction, BrandAdminConfig};
+
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+    let admins = BrandAdminConfig {
+        admins: Vec::from_array(&f.env, [f.brand.clone(), f.bob.clone()]),
+        threshold: 2,
+    };
+    f.client.configure_brand_admins(&f.brand, &admins);
+    assert_eq!(f.client.get_brand(&f.brand).unwrap().admin_generation, 1);
+
+    let stale_center = Address::generate(&f.env);
+    let stale_proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::RegisterServiceCenter(stale_center.clone()),
+    );
+    assert_eq!(stale_proposal, 0);
+
+    let config_proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::ConfigureAdmins(admins.clone()),
+    );
+    assert_eq!(config_proposal, 1);
+    assert!(f
+        .client
+        .approve_brand_action(&f.bob, &f.brand, &config_proposal));
+    assert_eq!(f.client.get_brand(&f.brand).unwrap().admin_generation, 2);
+    assert!(
+        f.client
+            .get_brand_action(&f.brand, &config_proposal)
+            .unwrap()
+            .executed
+    );
+
+    assert_eq!(
+        f.client
+            .try_approve_brand_action(&f.bob, &f.brand, &stale_proposal),
+        Err(Ok(RegistryError::NotAuthorized))
+    );
+    assert!(
+        !f.client
+            .get_brand_action(&f.brand, &stale_proposal)
+            .unwrap()
+            .executed
+    );
+    assert!(!f.client.is_service_center(&f.brand, &stale_center));
+
+    let fresh_center = Address::generate(&f.env);
+    let fresh_proposal = f.client.propose_brand_action(
+        &f.brand,
+        &f.brand,
+        &BrandAction::RegisterServiceCenter(fresh_center.clone()),
+    );
+    assert!(f
+        .client
+        .approve_brand_action(&f.bob, &f.brand, &fresh_proposal));
+    assert!(f.client.is_service_center(&f.brand, &fresh_center));
+}
+
+const PASSKEY_ACCOUNT_WASM: &[u8] =
+    include_bytes!("../../../target/wasm32v1-none/release/passkey_account.wasm");
+
+struct TestPasskeyWallet {
+    address: Address,
+    credential_id: Bytes,
+    signing_key: SigningKey,
+}
+
+fn generate_p256_keypair(env: &Env, seed_byte: u8) -> (SigningKey, BytesN<65>) {
+    let mut secret_bytes = [seed_byte; 32];
+    secret_bytes[0] = seed_byte.wrapping_add(1);
+    let signing_key = SigningKey::from_bytes((&secret_bytes).into()).unwrap();
+    let encoded = signing_key.verifying_key().to_encoded_point(false);
+    let mut pubkey_arr = [0u8; 65];
+    pubkey_arr.copy_from_slice(encoded.as_bytes());
+    (signing_key, BytesN::from_array(env, &pubkey_arr))
+}
+
+fn sign_passkey_payload(
+    env: &Env,
+    wallet: &TestPasskeyWallet,
+    signature_payload: &[u8; 32],
+    account_nonce: u64,
+) -> AccountSignature {
+    let mut challenge_input = [0u8; 40];
+    challenge_input[..32].copy_from_slice(signature_payload);
+    challenge_input[32..].copy_from_slice(&account_nonce.to_be_bytes());
+    let challenge: [u8; 32] = Sha256::digest(challenge_input).into();
+    let b64_challenge = passkey_account::encode_base64url_32(&challenge);
+    let challenge_str = core::str::from_utf8(&b64_challenge).unwrap();
+    let client_json_str = std::format!(
+        r#"{{"type":"webauthn.get","challenge":"{}","origin":"https://veritag.stellar.org","crossOrigin":false}}"#,
+        challenge_str
+    );
+
+    let mut auth_data = [0u8; 37];
+    let rp_hash = Sha256::digest(b"veritag.stellar.org");
+    auth_data[..32].copy_from_slice(&rp_hash);
+    auth_data[32] = 0x05;
+    auth_data[33..37].copy_from_slice(&1u32.to_be_bytes());
+
+    let client_data_hash = Sha256::digest(client_json_str.as_bytes());
+    let mut signed_bytes = std::vec::Vec::with_capacity(69);
+    signed_bytes.extend_from_slice(&auth_data);
+    signed_bytes.extend_from_slice(&client_data_hash);
+    let message_digest = Sha256::digest(&signed_bytes);
+
+    let sig: Signature = wallet.signing_key.sign_prehash(&message_digest).unwrap();
+    let sig_normalized = sig.normalize_s().unwrap_or(sig);
+    let sig_bytes = sig_normalized.to_bytes();
+    let mut sig_arr = [0u8; 64];
+    sig_arr.copy_from_slice(&sig_bytes);
+
+    AccountSignature::WebAuthn(WebAuthnCredential {
+        credential_id: wallet.credential_id.clone(),
+        authenticator_data: Bytes::from_slice(env, &auth_data),
+        client_data_json: Bytes::from_slice(env, client_json_str.as_bytes()),
+        signature: BytesN::from_array(env, &sig_arr),
+    })
+}
+
+fn build_passkey_auth_entry(
+    env: &Env,
+    registry_id: &Address,
+    fn_name: &str,
+    args: Vec<Val>,
+    wallet: &TestPasskeyWallet,
+    account_nonce: u64,
+    host_nonce: i64,
+) -> SorobanAuthorizationEntry {
+    let wallet_sc: ScAddress = wallet.address.clone().into();
+    let invocation = SorobanAuthorizedInvocation {
+        function: SorobanAuthorizedFunction::ContractFn(InvokeContractArgs {
+            contract_address: registry_id.clone().into(),
+            function_name: ScSymbol::try_from(fn_name).unwrap(),
+            args: args.into(),
+        }),
+        sub_invocations: std::vec::Vec::new().try_into().unwrap(),
+    };
+    let expiration = env.ledger().sequence() + 1_000;
+    let network_id = soroban_sdk::xdr::Hash(env.ledger().network_id().to_array());
+    let preimage = HashIdPreimage::SorobanAuthorizationWithAddress(
+        HashIdPreimageSorobanAuthorizationWithAddress {
+            network_id,
+            nonce: host_nonce,
+            signature_expiration_ledger: expiration,
+            address: wallet_sc.clone(),
+            invocation: invocation.clone(),
+        },
+    );
+    let payload: [u8; 32] = Sha256::digest(preimage.to_xdr(Limits::none()).unwrap()).into();
+    let signature = sign_passkey_payload(env, wallet, &payload, account_nonce);
+    let signature_val: Val = signature.into_val(env);
+    let signature_sc = ScVal::try_from_val(env, &signature_val).unwrap();
+
+    SorobanAuthorizationEntry {
+        credentials: SorobanCredentials::AddressV2(SorobanAddressCredentials {
+            address: wallet_sc,
+            nonce: host_nonce,
+            signature_expiration_ledger: expiration,
+            signature: signature_sc,
+        }),
+        root_invocation: invocation,
+    }
+}
+
+fn passkey_nonce(env: &Env, wallet: &Address) -> u64 {
+    env.as_contract(wallet, || {
+        env.storage()
+            .instance()
+            .get(&passkey_account::DataKey::Nonce)
+            .unwrap_or(0)
+    })
+}
+
+#[test]
+fn test_account_factory_passkey_webauthn_authorizes_registry_lifecycle() {
+    let f = TestFixture::setup();
+    f.setup_verified_brand();
+
+    let batch_id = f.hash_str("E2E-WEBAUTHN-BATCH");
+    let meta_hash = f.hash_str("E2E-WEBAUTHN-META");
+    let (merkle_root, units) = f.build_sample_batch(1);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &merkle_root,
+        &24,
+        &meta_hash,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
+
+    let wasm_hash = f.env.deployer().upload_contract_wasm(PASSKEY_ACCOUNT_WASM);
+    let factory_id = f
+        .env
+        .register(AccountFactoryContract, (f.admin.clone(), wasm_hash));
+    let factory = AccountFactoryContractClient::new(&f.env, &factory_id);
+
+    let (signing_key_a, public_key_a) = generate_p256_keypair(&f.env, 41);
+    let (signing_key_b, public_key_b) = generate_p256_keypair(&f.env, 73);
+    let credential_id_a = Bytes::from_slice(&f.env, b"e2e-passkey-alice");
+    let credential_id_b = Bytes::from_slice(&f.env, b"e2e-passkey-bob");
+    let salt_a = BytesN::from_array(&f.env, &[0x41; 32]);
+    let salt_b = BytesN::from_array(&f.env, &[0x73; 32]);
+
+    let wallet_a_address = factory.deploy(&salt_a, &credential_id_a, &public_key_a, &None);
+    let wallet_b_address = factory.deploy(&salt_b, &credential_id_b, &public_key_b, &None);
+    assert_eq!(wallet_a_address, factory.get_address(&salt_a));
+    assert_eq!(wallet_b_address, factory.get_address(&salt_b));
+    assert_ne!(wallet_a_address, wallet_b_address);
+
+    let wallet_a = TestPasskeyWallet {
+        address: wallet_a_address.clone(),
+        credential_id: credential_id_a,
+        signing_key: signing_key_a,
+    };
+    let wallet_b = TestPasskeyWallet {
+        address: wallet_b_address.clone(),
+        credential_id: credential_id_b,
+        signing_key: signing_key_b,
+    };
+
+    let (ref serial_hash, ref secret, _, ref proof) = units[0];
+    let activate_args: Vec<Val> = (
+        f.brand.clone(),
+        batch_id.clone(),
+        serial_hash.clone(),
+        proof.clone(),
+        secret.clone(),
+        wallet_a.address.clone(),
+    )
+        .into_val(&f.env);
+    let activate_auth = build_passkey_auth_entry(
+        &f.env,
+        &f.contract_id,
+        "activate",
+        activate_args,
+        &wallet_a,
+        0,
+        1,
+    );
+    f.env.set_auths(&[activate_auth]);
+    let unit_id = f.client.activate(
+        &f.brand,
+        &batch_id,
+        serial_hash,
+        proof,
+        secret,
+        &wallet_a.address,
+    );
+    assert_eq!(f.client.get_unit(&unit_id).unwrap().owner, wallet_a.address);
+    assert_eq!(passkey_nonce(&f.env, &wallet_a.address), 1);
+
+    let transfer_code = Bytes::from_slice(&f.env, b"E2E-WEBAUTHN-TRANSFER-CODE");
+    let code_hash = sha256_bytes(&f.env, &transfer_code);
+    let expires_at = f.env.ledger().timestamp() + 3600;
+    let offer_args: Vec<Val> = (unit_id.clone(), code_hash.clone(), expires_at).into_val(&f.env);
+    let offer_auth = build_passkey_auth_entry(
+        &f.env,
+        &f.contract_id,
+        "create_transfer_offer",
+        offer_args,
+        &wallet_a,
+        1,
+        2,
+    );
+    f.env.set_auths(&[offer_auth]);
+    f.client
+        .create_transfer_offer(&unit_id, &code_hash, &expires_at);
+    assert!(f.client.get_transfer_offer(&unit_id).is_some());
+    assert_eq!(passkey_nonce(&f.env, &wallet_a.address), 2);
+
+    let redeem_args: Vec<Val> = (
+        unit_id.clone(),
+        transfer_code.clone(),
+        wallet_b.address.clone(),
+    )
+        .into_val(&f.env);
+    let redeem_auth = build_passkey_auth_entry(
+        &f.env,
+        &f.contract_id,
+        "redeem_transfer",
+        redeem_args,
+        &wallet_b,
+        0,
+        3,
+    );
+    f.env.set_auths(&[redeem_auth]);
+    f.client
+        .redeem_transfer(&unit_id, &transfer_code, &wallet_b.address);
+    let transferred = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(transferred.owner, wallet_b.address);
+    assert_eq!(transferred.transfer_count, 1);
+    assert_eq!(passkey_nonce(&f.env, &wallet_b.address), 1);
 }

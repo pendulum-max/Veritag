@@ -1,4 +1,4 @@
-import { generateKeyPairSync, sign } from "node:crypto";
+import { generateKeyPairSync } from "node:crypto";
 import { rmSync } from "node:fs";
 import {
   Account,
@@ -18,6 +18,7 @@ import { SlidingWindowRateLimiter } from "../src/services/auth.js";
 import { StellarFeeSponsorService } from "../src/services/relayer.js";
 import { isSafePublicDomain } from "../src/services/stellar-toml.js";
 import { LocalDiskObjectStorage } from "../src/services/storage.js";
+import { buildWebAuthnAssertion } from "./webauthn.js";
 
 async function authenticateKeypair(
   app: ReturnType<typeof createApp>,
@@ -44,6 +45,7 @@ async function authenticateKeypair(
 
 describe("@veritag/backend API & services", () => {
   it("runs complete batch -> export -> verify -> activate -> transfer -> claim -> recall flow", async () => {
+    const adminKp = Keypair.random();
     const sponsorKp = Keypair.random();
     const brandKp = Keypair.random();
     const serviceCenterKp = Keypair.random();
@@ -52,6 +54,7 @@ describe("@veritag/backend API & services", () => {
 
     const config = {
       ...loadConfig({}),
+      registryAdminSecret: adminKp.secret(),
       sponsorSecret: sponsorKp.secret(),
       jwtSecret: "test-jwt-secret-key",
     };
@@ -59,6 +62,7 @@ describe("@veritag/backend API & services", () => {
     const app = createApp({ config, repo });
 
     // 1. Authenticate brand, service center, Alice, and Bob
+    const adminToken = await authenticateKeypair(app, adminKp);
     const brandToken = await authenticateKeypair(app, brandKp);
     const scToken = await authenticateKeypair(app, serviceCenterKp);
     const aliceToken = await authenticateKeypair(app, aliceKp);
@@ -262,9 +266,15 @@ describe("@veritag/backend API & services", () => {
     expect(resolveRes.status).toBe(200);
 
     // Run TTL maintenance sweep while batch & unit are active
-    const sweepRes = await app.request("/v1/maintenance/ttl-sweep", {
+    const forbiddenSweepRes = await app.request("/v1/maintenance/ttl-sweep", {
       method: "POST",
       headers: { Authorization: `Bearer ${brandToken}` },
+    });
+    expect(forbiddenSweepRes.status).toBe(403);
+
+    const sweepRes = await app.request("/v1/maintenance/ttl-sweep", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
     });
     expect(sweepRes.status).toBe(200);
     const sweepBody = (await sweepRes.json()) as {
@@ -360,6 +370,41 @@ describe("@veritag/backend API & services", () => {
     expect(meBody.brand.verified).toBe(true);
   });
 
+  it("ignores client-supplied brand verification and resets it when the domain changes", async () => {
+    const brandKp = Keypair.random();
+    const repo = new InMemoryRepository();
+    const app = createApp({ repo });
+    const brandToken = await authenticateKeypair(app, brandKp);
+
+    const register = (domain: string) =>
+      app.request("/v1/brands/register", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${brandToken}`,
+        },
+        body: JSON.stringify({ domain, verified: true }),
+      });
+
+    const firstRes = await register("first-brand.example");
+    expect(firstRes.status).toBe(201);
+    expect(((await firstRes.json()) as { verified: boolean }).verified).toBe(false);
+
+    const existing = await repo.getBrand(brandKp.publicKey());
+    if (!existing) {
+      throw new Error("Expected brand to be registered");
+    }
+    await repo.upsertBrand({ ...existing, verified: true });
+
+    const sameDomainRes = await register("first-brand.example");
+    expect(sameDomainRes.status).toBe(201);
+    expect(((await sameDomainRes.json()) as { verified: boolean }).verified).toBe(true);
+
+    const changedDomainRes = await register("second-brand.example");
+    expect(changedDomainRes.status).toBe(201);
+    expect(((await changedDomainRes.json()) as { verified: boolean }).verified).toBe(false);
+  });
+
   it("deploys deterministic passkey smart wallet and authenticates via P-256 signature", async () => {
     const { publicKey, privateKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
     const spkiDer = publicKey.export({ format: "der", type: "spki" });
@@ -367,26 +412,52 @@ describe("@veritag/backend API & services", () => {
 
     const tmpStorageDir = `.data/test-storage-${Date.now()}`;
     const storage = new LocalDiskObjectStorage(tmpStorageDir, "veritag-test");
-    const app = createApp({ storage });
+    const appBaseUrl = "http://localhost:3000";
+    const app = createApp({ storage, config: loadConfig({ APP_BASE_URL: appBaseUrl }) });
 
     try {
+      const payload = {
+        credentialId: "passkey-cred-consumer-01",
+        publicKeyHex: uncompressedKey.toString("hex"),
+      };
       const createRes = await app.request("/v1/wallets/passkey", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          credentialId: "passkey-cred-consumer-01",
-          publicKeyHex: uncompressedKey.toString("hex"),
-        }),
+        body: JSON.stringify(payload),
       });
       expect(createRes.status).toBe(201);
-      const { wallet } = (await createRes.json()) as {
+      const createBody = (await createRes.json()) as {
         wallet: { walletAddress: string; publicKeyHex: string };
+        deployTxHash: string;
+        token?: string;
       };
+      const { wallet } = createBody;
+      expect(createBody.token).toBeUndefined();
+      expect(typeof createBody.deployTxHash).toBe("string");
       expect(wallet.walletAddress.startsWith("C")).toBe(true);
+
+      // Duplicate credential IDs cannot overwrite the existing wallet mapping
+      const duplicateRes = await app.request("/v1/wallets/passkey", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...payload,
+          publicKeyHex: `04${"22".repeat(64)}`,
+        }),
+      });
+      expect(duplicateRes.status).toBe(409);
+      expect(((await duplicateRes.json()) as { error: string }).error).toBe("PasskeyWalletExists");
 
       // Lookup by credential ID returns the exact same deterministic C... address
       const getRes = await app.request("/v1/wallets/passkey/passkey-cred-consumer-01");
       expect(getRes.status).toBe(200);
+      const getBody = (await getRes.json()) as {
+        wallet: { walletAddress: string; publicKeyHex: string };
+        token?: string;
+      };
+      expect(getBody.token).toBeUndefined();
+      expect(getBody.wallet.walletAddress).toBe(wallet.walletAddress);
+      expect(getBody.wallet.publicKeyHex).toBe(payload.publicKeyHex);
 
       // Authenticate the C... smart account via /v1/auth/challenge & /v1/auth/verify with P-256 signature
       const chRes = await app.request("/v1/auth/challenge", {
@@ -395,22 +466,29 @@ describe("@veritag/backend API & services", () => {
         body: JSON.stringify({ account: wallet.walletAddress }),
       });
       expect(chRes.status).toBe(200);
-      const challenge = (await chRes.json()) as { nonce: string; message: string };
+      const challenge = (await chRes.json()) as {
+        nonce: string;
+        message: string;
+        challengeHashHex: string;
+      };
 
-      const p256Sig = sign(
-        "sha256",
-        Buffer.from(challenge.message, "utf8"),
-        { key: privateKey, dsaEncoding: "ieee-p1363" },
-      );
+      const assertion = buildWebAuthnAssertion({
+        privateKey,
+        challengeHashHex: challenge.challengeHashHex,
+        rpId: "localhost",
+        origin: appBaseUrl,
+      });
 
       const verRes = await app.request("/v1/auth/verify", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           nonce: challenge.nonce,
-          signature: p256Sig.toString("hex"),
+          signature: assertion.signatureHex,
           passkeyAssertion: {
             publicKeyHex: uncompressedKey.toString("hex"),
+            authenticatorDataHex: assertion.authenticatorDataHex,
+            clientDataJsonBase64: assertion.clientDataJsonBase64,
           },
         }),
       });
@@ -596,7 +674,46 @@ describe("@veritag/backend API & services", () => {
     });
     expect(regWithSignedTx.status).toBe(201);
     expect(regWithSignedTx.headers.get("X-RateLimit-Limit")).toBe("10");
-    const regBody = (await regWithSignedTx.json()) as { sponsoredTxHash?: string };
+    const regBody = (await regWithSignedTx.json()) as {
+      sponsoredTxHash?: string;
+      verified: boolean;
+    };
     expect(typeof regBody.sponsoredTxHash).toBe("string");
+    expect(regBody.verified).toBe(false);
+  });
+
+  it("restricts TTL maintenance sweeps to the derived admin and ADMIN_ACCOUNTS", async () => {
+    const adminKp = Keypair.random();
+    const allowlistedKp = Keypair.random();
+    const userKp = Keypair.random();
+    const app = createApp({
+      config: loadConfig({
+        REGISTRY_ADMIN_SECRET: adminKp.secret(),
+        ADMIN_ACCOUNTS: allowlistedKp.publicKey(),
+      }),
+    });
+
+    const adminToken = await authenticateKeypair(app, adminKp);
+    const allowlistedToken = await authenticateKeypair(app, allowlistedKp);
+    const userToken = await authenticateKeypair(app, userKp);
+
+    const forbiddenRes = await app.request("/v1/maintenance/ttl-sweep", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${userToken}` },
+    });
+    expect(forbiddenRes.status).toBe(403);
+    expect(((await forbiddenRes.json()) as { error: string }).error).toBe("Forbidden");
+
+    const derivedAdminRes = await app.request("/v1/maintenance/ttl-sweep", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    expect(derivedAdminRes.status).toBe(200);
+
+    const allowlistedRes = await app.request("/v1/maintenance/ttl-sweep", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${allowlistedToken}` },
+    });
+    expect(allowlistedRes.status).toBe(200);
   });
 });

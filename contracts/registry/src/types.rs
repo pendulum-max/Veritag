@@ -13,6 +13,9 @@ pub const MAX_WARRANTY_MONTHS: u32 = 120;
 /// Minimum cooldown period (in seconds) required between consecutive unit transfers.
 pub const TRANSFER_COOLDOWN_SECONDS: u64 = 24 * 60 * 60;
 
+/// Maximum lifetime of a pending brand governance proposal (7 days).
+pub const BRAND_ACTION_EXPIRY_SECS: u64 = 7 * 24 * 60 * 60;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -45,6 +48,7 @@ pub enum RegistryError {
     WarrantyLimitReached = 26,
     TransferLimitReached = 27,
     TransferCooldownActive = 28,
+    ContractPaused = 29,
 }
 
 #[contracttype]
@@ -79,11 +83,12 @@ pub struct BrandAdminConfig {
 pub enum BrandAction {
     FreezeBatch(BytesN<32>),
     UnfreezeBatch(BytesN<32>),
-    RecallBatch(BytesN<32>, BytesN<32>),
+    RecallBatch(BytesN<32>, u32, BytesN<32>),
     RegisterServiceCenter(Address),
     RevokeServiceCenter(Address),
     UpdateServiceCenterTier(Address, u32),
     ConfigureAdmins(BrandAdminConfig),
+    SetBatchMaxClaims(BytesN<32>, Option<u32>),
 }
 
 #[contracttype]
@@ -94,6 +99,18 @@ pub struct BrandActionProposal {
     pub approvals: Vec<Address>,
     pub admin_generation: u32,
     pub executed: bool,
+    pub expires_at: u64,
+    pub cancelled: bool,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CustodyCheckpoint {
+    pub actor: Address,
+    pub checkpoint_type: u32,
+    pub location_hash: BytesN<32>,
+    pub telemetry_hash: BytesN<32>,
+    pub recorded_at: u64,
 }
 
 #[contracttype]
@@ -122,7 +139,8 @@ pub struct Batch {
     pub warranty_transfer_policy: WarrantyTransferPolicy,
     /// None allows transfers without a batch cap; Some(0) disables transfers.
     pub max_transfers: Option<u32>,
-    /// Optional per-batch warranty claim cap override.
+    /// Optional per-batch warranty claim cap override. `None` uses the global
+    /// `Config.max_claims_per_unit`; `Some(0)` disables claims for the batch.
     pub max_claims: Option<u32>,
     pub product_meta_hash: BytesN<32>,
     pub metadata_cid: Option<BytesN<32>>,
@@ -130,8 +148,17 @@ pub struct Batch {
     pub created_at: u64,
     pub recalled: bool,
     pub frozen: bool,
+    pub require_commit_reveal: bool,
     pub expires_at: Option<u64>,
     pub status: BatchStatus,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ActivationCommitment {
+    pub committer: Address,
+    pub commit_ledger: u32,
+    pub expires_at: u64,
 }
 
 #[contracttype]
@@ -150,6 +177,7 @@ pub struct RecallInfo {
     pub severity: u32,
     pub notice_hash: BytesN<32>,
     pub recalled_at: u64,
+    pub amended_at: Option<u64>,
 }
 
 #[contracttype]
@@ -184,6 +212,8 @@ pub struct Unit {
     pub claims_used: u32,
     pub history_len: u32,
     pub duplicate_attempts: u32,
+    pub hardware_pubkey: Option<BytesN<65>>,
+    pub last_tap_counter: u32,
 }
 
 #[contracttype]
@@ -202,6 +232,8 @@ pub struct UnitView {
     pub history_len: u32,
     pub duplicate_attempts: u32,
     pub batch_recalled: bool,
+    pub hardware_pubkey: Option<BytesN<65>>,
+    pub last_tap_counter: u32,
 }
 
 #[contracttype]
@@ -242,6 +274,7 @@ pub enum VerifyStatus {
     Flagged = 3,
     Recalled = 4,
     Retired = 5,
+    InvalidProof = 6,
 }
 
 #[contracttype]
@@ -254,6 +287,8 @@ pub struct VerifyResult {
     pub activated: bool,
     pub warranty_valid: bool,
     pub batch_recalled: bool,
+    pub batch_frozen: bool,
+    pub batch_expired: bool,
     pub owner: Option<Address>,
     pub activated_at: u64,
     pub warranty_expiry: u64,

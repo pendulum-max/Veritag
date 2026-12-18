@@ -4,6 +4,13 @@ use crate::types::{BrandAction, ClaimOutcome};
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContractUpgraded {
+    #[topic]
+    pub new_wasm_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BrandActionProposed {
     #[topic]
     pub brand: Address,
@@ -26,6 +33,16 @@ pub struct BrandActionExecuted {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrandActionCancelled {
+    #[topic]
+    pub brand: Address,
+    #[topic]
+    pub proposal_id: u32,
+    pub caller: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BrandRegistered {
     #[topic]
     pub brand: Address,
@@ -37,6 +54,22 @@ pub struct BrandRegistered {
 pub struct BrandVerified {
     #[topic]
     pub brand: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrandVerificationRevoked {
+    #[topic]
+    pub brand: Address,
+    pub reason_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BrandDomainUpdated {
+    #[topic]
+    pub brand: Address,
+    pub domain: String,
 }
 
 #[contractevent]
@@ -89,6 +122,16 @@ pub struct BatchTransferLimitUpdated {
     #[topic]
     pub batch_id: BytesN<32>,
     pub max_transfers: Option<u32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchClaimLimitUpdated {
+    #[topic]
+    pub brand: Address,
+    #[topic]
+    pub batch_id: BytesN<32>,
+    pub max_claims: Option<u32>,
 }
 
 #[contractevent]
@@ -174,6 +217,22 @@ pub struct UnitFlagged {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitReportedStolen {
+    #[topic]
+    pub unit_id: BytesN<32>,
+    pub report_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitUnflagged {
+    #[topic]
+    pub unit_id: BytesN<32>,
+    pub resolution_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UnitRetired {
     #[topic]
     pub unit_id: BytesN<32>,
@@ -197,6 +256,17 @@ pub struct BatchRecalled {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchRecallAmended {
+    #[topic]
+    pub brand: Address,
+    #[topic]
+    pub batch_id: BytesN<32>,
+    pub severity: u32,
+    pub notice_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatchFrozen {
     #[topic]
     pub brand: Address,
@@ -211,4 +281,11 @@ pub struct BatchUnfrozen {
     pub brand: Address,
     #[topic]
     pub batch_id: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RegistryPaused {
+    pub paused: bool,
+    pub admin: Address,
 }

@@ -9,6 +9,8 @@ use soroban_sdk::{
 
 const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
 const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+pub const MAX_CREDENTIAL_ID_LEN: u32 = 1024;
+pub const MAX_PASSKEYS: u32 = 16;
 
 const B64URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -25,6 +27,13 @@ pub enum AccountError {
     CannotRemoveLastAuthMethod = 6,
     InvalidPublicKey = 7,
     NonceExhausted = 8,
+    InvalidCredentialId = 9,
+    CredentialAlreadyExists = 10,
+    MaxPasskeysReached = 11,
+    InvalidClientDataType = 12,
+    InvalidRpIdHash = 13,
+    SignCountNotIncreasing = 14,
+    UserNotVerified = 15,
 }
 
 #[contracttype]
@@ -51,6 +60,16 @@ pub enum DataKey {
     PasskeyCount,
     RecoverySigner,
     Nonce,
+    SignCount(Bytes),
+    RpIdHash,
+    RequireUv,
+}
+
+fn validate_credential_id(credential_id: &Bytes) -> Result<(), AccountError> {
+    if credential_id.is_empty() || credential_id.len() > MAX_CREDENTIAL_ID_LEN {
+        return Err(AccountError::InvalidCredentialId);
+    }
+    Ok(())
 }
 
 /// Encodes a 32-byte array into a 43-byte unpadded RFC 4648 base64url string.
@@ -77,67 +96,144 @@ pub fn encode_base64url_32(input: &[u8; 32]) -> [u8; 43] {
     out
 }
 
-fn contains_challenge_field(client_data_json: &Bytes, expected_b64: &[u8; 43]) -> bool {
-    let prefix = b"\"challenge\":\"";
-    let json_len = client_data_json.len() as usize;
-    if json_len < prefix.len() + expected_b64.len() + 2 {
-        return false;
+fn skip_json_whitespace(bytes: &Bytes, mut index: u32) -> u32 {
+    while let Some(byte) = bytes.get(index) {
+        if byte == b' ' || byte == b'\t' || byte == b'\r' || byte == b'\n' {
+            index += 1;
+        } else {
+            break;
+        }
     }
+    index
+}
 
-    // Reject nested JSON object injection by tracking brace depth outside string literals
-    let mut depth: i32 = 0;
-    let mut in_str = false;
+fn parse_json_string(bytes: &Bytes, start: u32) -> Option<(u32, u32)> {
+    if bytes.get(start)? != b'"' {
+        return None;
+    }
+    let mut index = start + 1;
     let mut escaped = false;
-    for idx in 0..json_len {
-        let b = client_data_json.get(idx as u32).unwrap_or(0);
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_str = false;
-            }
-        } else if b == b'"' {
-            in_str = true;
-        } else if b == b'{' {
-            depth += 1;
-            if depth > 1 {
-                return false;
-            }
-        } else if b == b'}' {
-            depth -= 1;
-            if depth < 0 {
-                return false;
-            }
+    while let Some(byte) = bytes.get(index) {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == b'"' {
+            return Some((start + 1, index));
+        } else if byte < 0x20 {
+            return None;
         }
+        index += 1;
     }
-    if depth != 0 || in_str {
+    None
+}
+
+fn byte_range_equals(bytes: &Bytes, start: u32, end: u32, expected: &[u8]) -> bool {
+    if end.saturating_sub(start) != expected.len() as u32 {
+        return false;
+    }
+    expected
+        .iter()
+        .enumerate()
+        .all(|(offset, expected_byte)| bytes.get(start + offset as u32) == Some(*expected_byte))
+}
+
+fn top_level_json_string_field_matches_once(
+    client_data_json: &Bytes,
+    field: &[u8],
+    expected: &[u8],
+) -> bool {
+    let json_len = client_data_json.len();
+    let mut index = skip_json_whitespace(client_data_json, 0);
+    if client_data_json.get(index) != Some(b'{') {
+        return false;
+    }
+    index = skip_json_whitespace(client_data_json, index + 1);
+    if client_data_json.get(index) == Some(b'}') {
         return false;
     }
 
-    let mut found = false;
-    let mut matches_expected = false;
-    for start in 0..=json_len - prefix.len() {
-        let matches_prefix = prefix
-            .iter()
-            .enumerate()
-            .all(|(offset, byte)| client_data_json.get((start + offset) as u32) == Some(*byte));
-        if !matches_prefix {
-            continue;
-        }
-        // Multiple challenges could let one assertion bind to several nonces.
-        if found {
+    let mut field_count = 0u32;
+    let mut field_matches = false;
+    loop {
+        index = skip_json_whitespace(client_data_json, index);
+        let Some((key_start, key_end)) = parse_json_string(client_data_json, index) else {
+            return false;
+        };
+        index = skip_json_whitespace(client_data_json, key_end + 1);
+        if client_data_json.get(index) != Some(b':') {
             return false;
         }
-        found = true;
-        let value_start = start + prefix.len();
-        matches_expected = expected_b64.iter().enumerate().all(|(offset, byte)| {
-            client_data_json.get((value_start + offset) as u32) == Some(*byte)
-        }) && client_data_json.get((value_start + expected_b64.len()) as u32)
-            == Some(b'"');
+        index = skip_json_whitespace(client_data_json, index + 1);
+
+        let value_start = index;
+        let value = match client_data_json.get(index) {
+            Some(b'"') => {
+                let Some((content_start, content_end)) = parse_json_string(client_data_json, index)
+                else {
+                    return false;
+                };
+                index = content_end + 1;
+                Some((content_start, content_end))
+            }
+            Some(byte) if byte != b'{' && byte != b'[' && byte != b']' => {
+                while let Some(primitive_byte) = client_data_json.get(index) {
+                    if primitive_byte == b','
+                        || primitive_byte == b'}'
+                        || primitive_byte == b' '
+                        || primitive_byte == b'\t'
+                        || primitive_byte == b'\r'
+                        || primitive_byte == b'\n'
+                    {
+                        break;
+                    }
+                    if primitive_byte == b'{'
+                        || primitive_byte == b'['
+                        || primitive_byte == b']'
+                        || primitive_byte == b'"'
+                    {
+                        return false;
+                    }
+                    index += 1;
+                }
+                if index == value_start {
+                    return false;
+                }
+                None
+            }
+            _ => return false,
+        };
+
+        if byte_range_equals(client_data_json, key_start, key_end, field) {
+            field_count += 1;
+            field_matches = match value {
+                Some((content_start, content_end)) => {
+                    byte_range_equals(client_data_json, content_start, content_end, expected)
+                }
+                None => false,
+            };
+        }
+
+        index = skip_json_whitespace(client_data_json, index);
+        match client_data_json.get(index) {
+            Some(b',') => index += 1,
+            Some(b'}') => {
+                index += 1;
+                break;
+            }
+            _ => return false,
+        }
     }
-    found && matches_expected
+
+    skip_json_whitespace(client_data_json, index) == json_len && field_count == 1 && field_matches
+}
+
+fn contains_client_data_type(client_data_json: &Bytes) -> bool {
+    top_level_json_string_field_matches_once(client_data_json, b"type", b"webauthn.get")
+}
+
+fn contains_challenge_field(client_data_json: &Bytes, expected_b64: &[u8; 43]) -> bool {
+    top_level_json_string_field_matches_once(client_data_json, b"challenge", expected_b64)
 }
 
 #[contract]
@@ -150,13 +246,17 @@ impl PasskeyAccountContract {
         credential_id: Bytes,
         public_key: BytesN<65>,
         recovery: Option<Address>,
-    ) {
+    ) -> Result<(), AccountError> {
+        validate_credential_id(&credential_id)?;
         if public_key.get(0) != Some(0x04) {
-            panic!("invalid uncompressed SEC1 public key prefix");
+            return Err(AccountError::InvalidPublicKey);
         }
         env.storage()
             .instance()
-            .set(&DataKey::Passkey(credential_id), &public_key);
+            .set(&DataKey::Passkey(credential_id.clone()), &public_key);
+        env.storage()
+            .instance()
+            .set(&DataKey::SignCount(credential_id), &0u32);
         env.storage().instance().set(&DataKey::PasskeyCount, &1u32);
         env.storage().instance().set(&DataKey::Nonce, &0u64);
         if let Some(rec) = recovery {
@@ -165,6 +265,7 @@ impl PasskeyAccountContract {
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+        Ok(())
     }
 
     pub fn add_passkey(
@@ -173,22 +274,32 @@ impl PasskeyAccountContract {
         public_key: BytesN<65>,
     ) -> Result<(), AccountError> {
         env.current_contract_address().require_auth();
+        validate_credential_id(&credential_id)?;
         if public_key.get(0) != Some(0x04) {
             return Err(AccountError::InvalidPublicKey);
         }
-        let key = DataKey::Passkey(credential_id);
-        let is_new = !env.storage().instance().has(&key);
-        env.storage().instance().set(&key, &public_key);
-        if is_new {
-            let count: u32 = env
-                .storage()
-                .instance()
-                .get(&DataKey::PasskeyCount)
-                .unwrap_or(0);
-            env.storage()
-                .instance()
-                .set(&DataKey::PasskeyCount, &(count + 1));
+        let key = DataKey::Passkey(credential_id.clone());
+        if env.storage().instance().has(&key) {
+            return Err(AccountError::CredentialAlreadyExists);
         }
+        let count: u32 = env
+            .storage()
+            .instance()
+            .get(&DataKey::PasskeyCount)
+            .unwrap_or(0);
+        let next_count = count
+            .checked_add(1)
+            .ok_or(AccountError::MaxPasskeysReached)?;
+        if next_count > MAX_PASSKEYS {
+            return Err(AccountError::MaxPasskeysReached);
+        }
+        env.storage().instance().set(&key, &public_key);
+        env.storage()
+            .instance()
+            .set(&DataKey::SignCount(credential_id), &0u32);
+        env.storage()
+            .instance()
+            .set(&DataKey::PasskeyCount, &next_count);
         env.storage()
             .instance()
             .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
@@ -197,7 +308,7 @@ impl PasskeyAccountContract {
 
     pub fn remove_passkey(env: Env, credential_id: Bytes) -> Result<(), AccountError> {
         env.current_contract_address().require_auth();
-        let key = DataKey::Passkey(credential_id);
+        let key = DataKey::Passkey(credential_id.clone());
         if !env.storage().instance().has(&key) {
             return Err(AccountError::UnknownCredential);
         }
@@ -211,6 +322,9 @@ impl PasskeyAccountContract {
             return Err(AccountError::CannotRemoveLastAuthMethod);
         }
         env.storage().instance().remove(&key);
+        env.storage()
+            .instance()
+            .remove(&DataKey::SignCount(credential_id));
         env.storage()
             .instance()
             .set(&DataKey::PasskeyCount, &count.saturating_sub(1));
@@ -265,6 +379,49 @@ impl PasskeyAccountContract {
     pub fn get_nonce(env: Env) -> u64 {
         env.storage().instance().get(&DataKey::Nonce).unwrap_or(0)
     }
+
+    /// Updates the required WebAuthn rpIdHash, or clears the check when `None`.
+    pub fn set_rp_id_hash(env: Env, rp_id_hash: Option<BytesN<32>>) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        match rp_id_hash {
+            Some(hash) => env.storage().instance().set(&DataKey::RpIdHash, &hash),
+            None => env.storage().instance().remove(&DataKey::RpIdHash),
+        }
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+        Ok(())
+    }
+
+    pub fn get_rp_id_hash(env: Env) -> Option<BytesN<32>> {
+        env.storage().instance().get(&DataKey::RpIdHash)
+    }
+
+    /// Configures whether WebAuthn assertions must include the User Verification flag.
+    pub fn set_require_uv(env: Env, require_uv: bool) -> Result<(), AccountError> {
+        env.current_contract_address().require_auth();
+        env.storage()
+            .instance()
+            .set(&DataKey::RequireUv, &require_uv);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+        Ok(())
+    }
+
+    pub fn get_require_uv(env: Env) -> bool {
+        env.storage()
+            .instance()
+            .get(&DataKey::RequireUv)
+            .unwrap_or(false)
+    }
+
+    pub fn get_sign_count(env: Env, credential_id: Bytes) -> u32 {
+        env.storage()
+            .instance()
+            .get(&DataKey::SignCount(credential_id))
+            .unwrap_or(0)
+    }
 }
 
 #[contractimpl]
@@ -295,10 +452,11 @@ impl CustomAccountInterface for PasskeyAccountContract {
                 recovery.require_auth();
             }
             AccountSignature::WebAuthn(cred) => {
+                let credential_id = cred.credential_id.clone();
                 let public_key: BytesN<65> = env
                     .storage()
                     .instance()
-                    .get(&DataKey::Passkey(cred.credential_id))
+                    .get(&DataKey::Passkey(credential_id.clone()))
                     .ok_or(AccountError::UnknownCredential)?;
 
                 // Authenticator data must be at least 37 bytes (32 rpIdHash + 1 flags + 4 signCount)
@@ -313,6 +471,33 @@ impl CustomAccountInterface for PasskeyAccountContract {
                     .ok_or(AccountError::InvalidAuthenticatorData)?;
                 if (flags & 0x01) == 0 {
                     return Err(AccountError::UserNotPresent);
+                }
+
+                let require_uv: bool = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::RequireUv)
+                    .unwrap_or(false);
+                if require_uv && (flags & 0x04) == 0 {
+                    return Err(AccountError::UserNotVerified);
+                }
+
+                if let Some(expected_rp_id_hash) = env
+                    .storage()
+                    .instance()
+                    .get::<_, BytesN<32>>(&DataKey::RpIdHash)
+                {
+                    let mut actual_rp_id_hash = [0u8; 32];
+                    for (idx, byte) in cred.authenticator_data.iter().take(32).enumerate() {
+                        actual_rp_id_hash[idx] = byte;
+                    }
+                    if BytesN::from_array(&env, &actual_rp_id_hash) != expected_rp_id_hash {
+                        return Err(AccountError::InvalidRpIdHash);
+                    }
+                }
+
+                if !contains_client_data_type(&cred.client_data_json) {
+                    return Err(AccountError::InvalidClientDataType);
                 }
 
                 // Bind the challenge to the current sequential account nonce.
@@ -334,6 +519,34 @@ impl CustomAccountInterface for PasskeyAccountContract {
                 // Host trap panics on invalid signature
                 env.crypto()
                     .secp256r1_verify(&public_key, &message_digest, &cred.signature);
+
+                let new_sign_count = u32::from_be_bytes([
+                    cred.authenticator_data
+                        .get(33)
+                        .ok_or(AccountError::InvalidAuthenticatorData)?,
+                    cred.authenticator_data
+                        .get(34)
+                        .ok_or(AccountError::InvalidAuthenticatorData)?,
+                    cred.authenticator_data
+                        .get(35)
+                        .ok_or(AccountError::InvalidAuthenticatorData)?,
+                    cred.authenticator_data
+                        .get(36)
+                        .ok_or(AccountError::InvalidAuthenticatorData)?,
+                ]);
+                let stored_sign_count: u32 = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::SignCount(credential_id.clone()))
+                    .unwrap_or(0);
+                if (new_sign_count != 0 || stored_sign_count != 0)
+                    && new_sign_count <= stored_sign_count
+                {
+                    return Err(AccountError::SignCountNotIncreasing);
+                }
+                env.storage()
+                    .instance()
+                    .set(&DataKey::SignCount(credential_id), &new_sign_count);
             }
         }
 

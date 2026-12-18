@@ -45,6 +45,7 @@ pub enum RegistryError {
     WarrantyLimitReached = 26,
     TransferLimitReached = 27,
     TransferCooldownActive = 28,
+    ContractPaused = 29,
 }
 
 #[contracttype]
@@ -84,19 +85,7 @@ pub enum BrandAction {
     RevokeServiceCenter(Address),
     UpdateServiceCenterTier(Address, u32),
     ConfigureAdmins(BrandAdminConfig),
-    CommitBatch(
-        BytesN<32>,
-        BytesN<32>,
-        u32,
-        BytesN<32>,
-        u64,
-        Option<u64>,
-        Option<BytesN<32>>,
-    ),
-    SetMaxTransfers(BytesN<32>, Option<u32>),
-    ExtendWarranty(BytesN<32>, u32),
-    FlagUnit(BytesN<32>, BytesN<32>),
-    RetireUnit(BytesN<32>, u32, BytesN<32>),
+    SetBatchMaxClaims(BytesN<32>, Option<u32>),
 }
 
 #[contracttype]
@@ -125,7 +114,8 @@ pub struct Batch {
     pub warranty_months: u32,
     /// None allows transfers without a batch cap; Some(0) disables transfers.
     pub max_transfers: Option<u32>,
-    /// Optional per-batch warranty claim cap override.
+    /// Optional per-batch warranty claim cap override. `None` uses the global
+    /// `Config.max_claims_per_unit`; `Some(0)` disables claims for the batch.
     pub max_claims: Option<u32>,
     pub product_meta_hash: BytesN<32>,
     pub metadata_cid: Option<BytesN<32>>,

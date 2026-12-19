@@ -4,9 +4,20 @@ import type pg from "pg";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { AlertService } from "../src/alerts.js";
 import { decodeRegistryEvent, type RawSorobanEvent } from "../src/decoder.js";
-import { createHealthServer, parseCliArgs } from "../src/index.js";
+import {
+  abortableSleep,
+  createHealthServer,
+  parseCliArgs,
+  runIndexerLoop,
+  shutdown,
+} from "../src/index.js";
 import { IndexerPoller, type SorobanEventsProvider } from "../src/poller.js";
-import { InMemoryIndexerWriter, PostgresIndexerWriter } from "../src/writer.js";
+import {
+  InMemoryDeadLetterSink,
+  InMemoryIndexerWriter,
+  PostgresDeadLetterSink,
+  PostgresIndexerWriter,
+} from "../src/writer.js";
 
 function scSym(s: string): xdr.ScVal {
   return xdr.ScVal.scvSymbol(s);
@@ -396,24 +407,279 @@ describe("@veritag/indexer XDR decoder, poller, and idempotent writer", () => {
       lag: 0,
       latestLedger: 500,
       currentLedger: 500,
+      lastPollError: null,
+      watchedContracts: 1,
     });
-
-    shouldFail = true;
-    await expect(poller.pollOnce()).rejects.toThrow("RPC connection stalled");
-    expect(poller.getHealthStatus(50).status).toBe("lagging");
 
     const server = createHealthServer(poller, 50);
     await new Promise<void>((resolve) => server.listen(0, resolve));
     try {
       const addr = server.address();
       const port = typeof addr === "object" && addr ? addr.port : 0;
-      const res = await fetch(`http://127.0.0.1:${port}/healthz`);
-      expect(res.status).toBe(503);
-      const body = (await res.json()) as { status: string; lag: number };
-      expect(body.status).toBe("lagging");
+
+      const healthyRes = await fetch(`http://127.0.0.1:${port}/healthz`);
+      expect(healthyRes.status).toBe(200);
+      const healthyBody = (await healthyRes.json()) as {
+        status: string;
+        lag: number;
+        latestLedger: number | null;
+        currentLedger: number;
+        lastPollError: string | null;
+        watchedContracts: number;
+      };
+      expect(healthyBody).toEqual({
+        status: "healthy",
+        lag: 0,
+        latestLedger: 500,
+        currentLedger: 500,
+        lastPollError: null,
+        watchedContracts: 1,
+      });
+
+      const metricsRes = await fetch(`http://127.0.0.1:${port}/metrics`);
+      expect(metricsRes.status).toBe(200);
+      expect(metricsRes.headers.get("content-type")).toContain("text/plain; version=0.0.4");
+      const metricsText = await metricsRes.text();
+      expect(metricsText).toContain("# TYPE veritag_indexer_events_fetched_total counter");
+      expect(metricsText).toContain("veritag_indexer_current_ledger 500");
+      expect(metricsText).toContain("veritag_indexer_latest_network_ledger 500");
+      expect(metricsText).toContain("veritag_indexer_watched_contracts 1");
+      expect(metricsText).toContain("veritag_indexer_up 1");
+
+      shouldFail = true;
+      await expect(poller.pollOnce()).rejects.toThrow("RPC connection stalled");
+      expect(poller.getHealthStatus(50).status).toBe("lagging");
+
+      const laggingRes = await fetch(`http://127.0.0.1:${port}/healthz`);
+      expect(laggingRes.status).toBe(503);
+      const laggingBody = (await laggingRes.json()) as {
+        status: string;
+        lag: number;
+        lastPollError: string | null;
+      };
+      expect(laggingBody.status).toBe("lagging");
+      expect(laggingBody.lastPollError).toBe("RPC connection stalled");
+
+      const errMetricsRes = await fetch(`http://127.0.0.1:${port}/metrics`);
+      const errMetricsText = await errMetricsRes.text();
+      expect(errMetricsText).toContain("veritag_indexer_poll_errors_total 1");
+      expect(errMetricsText).toContain("veritag_indexer_up 0");
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("isolates malformed XDR poison-pill events into DLQ while applying valid events and advancing cursor", async () => {
+    const brand1 = Keypair.random().publicKey();
+    const brand2 = Keypair.random().publicKey();
+
+    const validBefore: RawSorobanEvent = {
+      id: "000300-1",
+      ledger: 300,
+      txHash: "tx-300",
+      topic: [scSym("brand_registered").toXDR("base64"), scAddr(brand1).toXDR("base64")],
+      value: scMap([["domain", xdr.ScVal.scvString("valid-before.ch")]]).toXDR("base64"),
+    };
+    const malformedMiddle: RawSorobanEvent = {
+      id: "000301-1",
+      ledger: 301,
+      txHash: "tx-301",
+      topic: ["!!!not-valid-base64-xdr!!!"],
+      value: "!!!corrupt!!!",
+    };
+    const validAfter: RawSorobanEvent = {
+      id: "000302-1",
+      ledger: 302,
+      txHash: "tx-302",
+      topic: [scSym("brand_registered").toXDR("base64"), scAddr(brand2).toXDR("base64")],
+      value: scMap([["domain", xdr.ScVal.scvString("valid-after.ch")]]).toXDR("base64"),
+    };
+
+    const writer = new InMemoryIndexerWriter();
+    const dlq = new InMemoryDeadLetterSink();
+    const provider: SorobanEventsProvider = {
+      async fetchEvents() {
+        return {
+          latestLedger: 305,
+          cursor: "cursor-302",
+          events: [validBefore, malformedMiddle, validAfter],
+        };
+      },
+    };
+
+    const poller = new IndexerPoller({
+      contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      provider,
+      writer,
+      deadLetterSink: dlq,
+      poisonPillPolicy: "dead-letter",
+    });
+
+    const stats = await poller.pollOnce();
+    expect(stats.fetched).toBe(3);
+    expect(stats.applied).toBe(2);
+    expect(writer.brands.get(brand1)?.domain).toBe("valid-before.ch");
+    expect(writer.brands.get(brand2)?.domain).toBe("valid-after.ch");
+    expect(await writer.getCursor()).toEqual({ lastLedger: 305, lastCursor: "cursor-302" });
+
+    expect(dlq.entries).toHaveLength(1);
+    expect(dlq.entries[0]?.raw.id).toBe("000301-1");
+    expect(dlq.entries[0]?.stage).toBe("decode");
+    expect(poller.getMetrics().eventsFailedTotal).toBe(1);
+
+    // PostgresDeadLetterSink records into dead_letter_events
+    const dlqQueries: string[] = [];
+    const mockDlqPool = {
+      query: async (sql: string) => {
+        dlqQueries.push(sql);
+        return { rowCount: 1, rows: [] };
+      },
+      end: async () => {},
+    } as unknown as pg.Pool;
+    const pgDlq = new PostgresDeadLetterSink(mockDlqPool);
+    await pgDlq.recordDeadLetter(malformedMiddle, new Error("bad XDR"), "decode");
+    expect(dlqQueries.some((q) => q.includes("INSERT INTO dead_letter_events"))).toBe(true);
+
+    // fail-fast policy aborts without advancing cursor
+    const failFastWriter = new InMemoryIndexerWriter();
+    const failFastPoller = new IndexerPoller({
+      contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      provider,
+      writer: failFastWriter,
+      poisonPillPolicy: "fail-fast",
+    });
+    await expect(failFastPoller.pollOnce()).rejects.toThrow();
+    expect(await failFastWriter.getCursor()).toEqual({ lastLedger: 0, lastCursor: "" });
+  });
+
+  it("batches PostgreSQL event writes and cursor updates in a single transaction with atomic rollback", async () => {
+    const brand1 = Keypair.random().publicKey();
+    const brand2 = Keypair.random().publicKey();
+    const event1 = decodeRegistryEvent({
+      id: "000400-1",
+      ledger: 400,
+      txHash: "tx-400",
+      topic: [scSym("brand_registered"), scAddr(brand1)],
+      value: scMap([["domain", xdr.ScVal.scvString("batch-one.ch")]]),
+    })!;
+    const event2 = decodeRegistryEvent({
+      id: "000401-1",
+      ledger: 401,
+      txHash: "tx-401",
+      topic: [scSym("brand_registered"), scAddr(brand2)],
+      value: scMap([["domain", xdr.ScVal.scvString("batch-two.ch")]]),
+    })!;
+
+    let connectCount = 0;
+    const executedSql: string[] = [];
+    const mockClient = {
+      query: async (sql: string) => {
+        executedSql.push(sql.trim());
+        return { rowCount: 1, rows: [{ id: "ok" }] };
+      },
+      release: () => {},
+    };
+    const mockPool = {
+      connect: async () => {
+        connectCount++;
+        return mockClient;
+      },
+      query: async () => ({ rowCount: 0, rows: [] }),
+      end: async () => {},
+    } as unknown as pg.Pool;
+
+    const pgWriter = new PostgresIndexerWriter(mockPool);
+    const batchRes = await pgWriter.applyEventBatch(
+      [
+        { event: event1, finalized: true },
+        { event: event2, finalized: false },
+      ],
+      { lastLedger: 401, lastCursor: "cursor-401" },
+    );
+
+    expect(batchRes.applied).toBe(2);
+    expect(connectCount).toBe(1);
+    expect(executedSql.filter((s) => s === "BEGIN")).toHaveLength(1);
+    expect(executedSql.filter((s) => s === "COMMIT")).toHaveLength(1);
+    expect(executedSql.some((s) => s.includes("INSERT INTO indexer_state"))).toBe(true);
+
+    // Mid-batch failure triggers ROLLBACK and does not commit cursor
+    const rollbackSql: string[] = [];
+    const failingClient = {
+      query: async (sql: string, params?: unknown[]) => {
+        rollbackSql.push(sql.trim());
+        if (sql.includes("INSERT INTO brands") && params?.[0] === brand2) {
+          throw new Error("Simulated mid-batch DB failure");
+        }
+        return { rowCount: 1, rows: [{ id: "ok" }] };
+      },
+      release: () => {},
+    };
+    const failingPool = {
+      connect: async () => failingClient,
+      query: async () => ({ rowCount: 0, rows: [] }),
+      end: async () => {},
+    } as unknown as pg.Pool;
+
+    const failingWriter = new PostgresIndexerWriter(failingPool);
+    await expect(
+      failingWriter.applyEventBatch(
+        [
+          { event: event1, finalized: true },
+          { event: event2, finalized: true },
+        ],
+        { lastLedger: 401, lastCursor: "cursor-401" },
+      ),
+    ).rejects.toThrow("Simulated mid-batch DB failure");
+
+    expect(rollbackSql.filter((s) => s === "BEGIN")).toHaveLength(1);
+    expect(rollbackSql.filter((s) => s === "ROLLBACK")).toHaveLength(1);
+    expect(rollbackSql.some((s) => s === "COMMIT")).toBe(false);
+    expect(rollbackSql.some((s) => s.includes("INSERT INTO indexer_state"))).toBe(false);
+  });
+
+  it("shuts down polling loop, abortable sleep, health server, and writer cleanly on abort", async () => {
+    const writer = new InMemoryIndexerWriter();
+    const closeSpy = vi.spyOn(writer, "close");
+
+    let pollCount = 0;
+    const controller = new AbortController();
+    const provider: SorobanEventsProvider = {
+      async fetchEvents() {
+        pollCount++;
+        // Abort during first poll; loop should finish in-flight pollOnce and exit cleanly
+        controller.abort();
+        return { latestLedger: 700, cursor: "c-700", events: [] };
+      },
+    };
+
+    const poller = new IndexerPoller({
+      contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+      provider,
+      writer,
+    });
+
+    const healthServer = createHealthServer(poller, 50);
+    await new Promise<void>((resolve) => healthServer.listen(0, resolve));
+    const closeServerSpy = vi.spyOn(healthServer, "close");
+
+    await runIndexerLoop({
+      poller,
+      pollIntervalMs: 60_000,
+      signal: controller.signal,
+    });
+
+    expect(pollCount).toBe(1);
+
+    // Verify abortableSleep resolves immediately on abort without waiting 60s
+    const sleepController = new AbortController();
+    const sleepPromise = abortableSleep(60_000, sleepController.signal);
+    sleepController.abort();
+    await sleepPromise;
+
+    await shutdown({ healthServer, writer });
+    expect(closeServerSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
   });
 });
 

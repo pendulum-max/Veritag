@@ -2,9 +2,15 @@ import { rpc } from "@stellar/stellar-sdk";
 import {
   decodeContractEvent,
   type ContractKind,
+  type DecodedEvent,
   type RawSorobanEvent,
 } from "./decoder.js";
-import type { IndexerWriter } from "./writer.js";
+import type {
+  DeadLetterSink,
+  DeadLetterStage,
+  IndexerCursorState,
+  IndexerWriter,
+} from "./writer.js";
 
 export interface EventPageResponse {
   latestLedger: number;
@@ -74,12 +80,16 @@ export class RpcEventsProvider implements SorobanEventsProvider {
   }
 }
 
+export type PoisonPillPolicy = "fail-fast" | "dead-letter";
+
 export interface IndexerPollerOptions {
   contractId?: string;
   contractIds?: string[];
   contractKinds?: Record<string, ContractKind> | ReadonlyMap<string, ContractKind>;
   provider: SorobanEventsProvider;
   writer: IndexerWriter;
+  deadLetterSink?: DeadLetterSink;
+  poisonPillPolicy?: PoisonPillPolicy;
   confirmationLedgers?: number;
   batchLimit?: number;
 }
@@ -89,6 +99,21 @@ export interface IndexerHealthStatus {
   lag: number;
   latestLedger: number | null;
   currentLedger: number;
+  lastPollError: string | null;
+  watchedContracts: number;
+}
+
+export interface IndexerMetrics {
+  eventsFetchedTotal: number;
+  eventsAppliedTotal: number;
+  eventsFinalizedTotal: number;
+  eventsFailedTotal: number;
+  pollErrorsTotal: number;
+  lastPollDurationMs: number;
+  currentLedger: number;
+  latestNetworkLedger: number | null;
+  lag: number;
+  watchedContracts: number;
 }
 
 export class IndexerPoller {
@@ -96,11 +121,19 @@ export class IndexerPoller {
   private readonly contractKinds: Map<string, ContractKind>;
   private readonly provider: SorobanEventsProvider;
   private readonly writer: IndexerWriter;
+  private readonly deadLetterSink?: DeadLetterSink;
+  private readonly poisonPillPolicy: PoisonPillPolicy;
   private readonly confirmationLedgers: number;
   private readonly batchLimit: number;
   private latestNetworkLedger: number | null = null;
   private currentLedger = 0;
   private lastPollError: string | null = null;
+  private eventsFetchedTotal = 0;
+  private eventsAppliedTotal = 0;
+  private eventsFinalizedTotal = 0;
+  private eventsFailedTotal = 0;
+  private pollErrorsTotal = 0;
+  private lastPollDurationMs = 0;
 
   constructor(options: IndexerPollerOptions) {
     const initialIds =
@@ -116,6 +149,8 @@ export class IndexerPoller {
         : new Map(Object.entries(options.contractKinds ?? {}));
     this.provider = options.provider;
     this.writer = options.writer;
+    this.deadLetterSink = options.deadLetterSink;
+    this.poisonPillPolicy = options.poisonPillPolicy ?? "dead-letter";
     this.confirmationLedgers = options.confirmationLedgers ?? 2;
     this.batchLimit = options.batchLimit ?? 100;
   }
@@ -146,7 +181,179 @@ export class IndexerPoller {
       lag,
       latestLedger: this.latestNetworkLedger,
       currentLedger: this.currentLedger,
+      lastPollError: this.lastPollError,
+      watchedContracts: this.watchedContracts.size,
     };
+  }
+
+  /**
+   * Returns in-process throughput, failure, and ledger lag metrics.
+   */
+  getMetrics(): IndexerMetrics {
+    const lag =
+      this.latestNetworkLedger === null
+        ? 0
+        : Math.max(0, this.latestNetworkLedger - this.currentLedger);
+    return {
+      eventsFetchedTotal: this.eventsFetchedTotal,
+      eventsAppliedTotal: this.eventsAppliedTotal,
+      eventsFinalizedTotal: this.eventsFinalizedTotal,
+      eventsFailedTotal: this.eventsFailedTotal,
+      pollErrorsTotal: this.pollErrorsTotal,
+      lastPollDurationMs: this.lastPollDurationMs,
+      currentLedger: this.currentLedger,
+      latestNetworkLedger: this.latestNetworkLedger,
+      lag,
+      watchedContracts: this.watchedContracts.size,
+    };
+  }
+
+  /**
+   * Formats in-process metrics in Prometheus text exposition format (version 0.0.4).
+   */
+  formatPrometheusMetrics(maxAllowedLag = 50): string {
+    const m = this.getMetrics();
+    const health = this.getHealthStatus(maxAllowedLag);
+    const lines = [
+      "# HELP veritag_indexer_events_fetched_total Total raw events fetched from RPC.",
+      "# TYPE veritag_indexer_events_fetched_total counter",
+      `veritag_indexer_events_fetched_total ${m.eventsFetchedTotal}`,
+      "# HELP veritag_indexer_events_applied_total Total decoded events applied to projections.",
+      "# TYPE veritag_indexer_events_applied_total counter",
+      `veritag_indexer_events_applied_total ${m.eventsAppliedTotal}`,
+      "# HELP veritag_indexer_events_finalized_total Total events promoted to finalized.",
+      "# TYPE veritag_indexer_events_finalized_total counter",
+      `veritag_indexer_events_finalized_total ${m.eventsFinalizedTotal}`,
+      "# HELP veritag_indexer_events_failed_total Total events that failed decoding or writing.",
+      "# TYPE veritag_indexer_events_failed_total counter",
+      `veritag_indexer_events_failed_total ${m.eventsFailedTotal}`,
+      "# HELP veritag_indexer_poll_errors_total Total poll cycles that failed with an error.",
+      "# TYPE veritag_indexer_poll_errors_total counter",
+      `veritag_indexer_poll_errors_total ${m.pollErrorsTotal}`,
+      "# HELP veritag_indexer_last_poll_duration_ms Duration of the most recent poll cycle in milliseconds.",
+      "# TYPE veritag_indexer_last_poll_duration_ms gauge",
+      `veritag_indexer_last_poll_duration_ms ${m.lastPollDurationMs}`,
+      "# HELP veritag_indexer_current_ledger Latest ledger processed by the indexer.",
+      "# TYPE veritag_indexer_current_ledger gauge",
+      `veritag_indexer_current_ledger ${m.currentLedger}`,
+      "# HELP veritag_indexer_latest_network_ledger Latest ledger reported by Soroban RPC.",
+      "# TYPE veritag_indexer_latest_network_ledger gauge",
+      `veritag_indexer_latest_network_ledger ${m.latestNetworkLedger ?? 0}`,
+      "# HELP veritag_indexer_ledger_lag Ledger lag between network head and indexer cursor.",
+      "# TYPE veritag_indexer_ledger_lag gauge",
+      `veritag_indexer_ledger_lag ${m.lag}`,
+      "# HELP veritag_indexer_watched_contracts Number of watched contract IDs.",
+      "# TYPE veritag_indexer_watched_contracts gauge",
+      `veritag_indexer_watched_contracts ${m.watchedContracts}`,
+      "# HELP veritag_indexer_up Whether the indexer is healthy (1) or lagging/unhealthy (0).",
+      "# TYPE veritag_indexer_up gauge",
+      `veritag_indexer_up ${health.status === "healthy" ? 1 : 0}`,
+    ];
+    return `${lines.join("\n")}\n`;
+  }
+
+  private async recordDeadLetter(
+    raw: RawSorobanEvent,
+    error: unknown,
+    stage: DeadLetterStage,
+  ): Promise<void> {
+    if (this.deadLetterSink) {
+      await this.deadLetterSink.recordDeadLetter(raw, error, stage);
+      return;
+    }
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error(`[indexer] dead-letter stage=${stage} event=${raw.id} ledger=${raw.ledger}: ${msg}`);
+  }
+
+  private async processEventPage(params: {
+    rawEvents: ReadonlyArray<RawSorobanEvent>;
+    confirmedCutoff: number;
+    initialHighestLedger: number;
+    nextCursor?: IndexerCursorState;
+  }): Promise<{ applied: number; failed: number; highestLedger: number }> {
+    const decodedBatch: Array<{
+      raw: RawSorobanEvent;
+      event: DecodedEvent;
+      finalized: boolean;
+    }> = [];
+    let highestLedger = params.initialHighestLedger;
+    let failed = 0;
+
+    for (const rawEv of params.rawEvents) {
+      highestLedger = Math.max(highestLedger, rawEv.ledger);
+      let decoded: DecodedEvent | null;
+      try {
+        decoded = decodeContractEvent(rawEv, this.contractKinds);
+      } catch (err) {
+        failed++;
+        if (this.poisonPillPolicy === "fail-fast") {
+          throw err;
+        }
+        await this.recordDeadLetter(rawEv, err, "decode");
+        continue;
+      }
+
+      if (!decoded) continue;
+
+      if (decoded.type === "account_deployed") {
+        this.addWatchedContractId(decoded.account, "passkey_account");
+      }
+
+      decodedBatch.push({
+        raw: rawEv,
+        event: decoded,
+        finalized: decoded.ledger <= params.confirmedCutoff,
+      });
+    }
+
+    let appliedCount = 0;
+    const batchInputs = decodedBatch.map(({ event, finalized }) => ({ event, finalized }));
+
+    if (this.writer.applyEventBatch) {
+      try {
+        const res = await this.writer.applyEventBatch(batchInputs, params.nextCursor);
+        appliedCount = res.applied;
+      } catch (batchErr) {
+        if (this.poisonPillPolicy === "fail-fast") {
+          throw batchErr;
+        }
+        // Isolate poison-pill failures individually when batch transaction rolls back
+        for (const item of decodedBatch) {
+          try {
+            const { applied } = await this.writer.applyEvent(item.event, item.finalized);
+            if (applied) {
+              appliedCount++;
+            }
+          } catch (itemErr) {
+            failed++;
+            await this.recordDeadLetter(item.raw, itemErr, "apply");
+          }
+        }
+        if (params.nextCursor) {
+          await this.writer.saveCursor(params.nextCursor);
+        }
+      }
+    } else {
+      for (const item of decodedBatch) {
+        try {
+          const { applied } = await this.writer.applyEvent(item.event, item.finalized);
+          if (applied) {
+            appliedCount++;
+          }
+        } catch (itemErr) {
+          failed++;
+          if (this.poisonPillPolicy === "fail-fast") {
+            throw itemErr;
+          }
+          await this.recordDeadLetter(item.raw, itemErr, "apply");
+        }
+      }
+      if (params.nextCursor) {
+        await this.writer.saveCursor(params.nextCursor);
+      }
+    }
+
+    return { applied: appliedCount, failed, highestLedger };
   }
 
   /**
@@ -154,6 +361,7 @@ export class IndexerPoller {
    * advancing the saved cursor, and promoting confirmed events to finalized.
    */
   async pollOnce(): Promise<{ fetched: number; applied: number; finalized: number }> {
+    const startedAt = Date.now();
     try {
       const cursorState = await this.writer.getCursor();
       this.currentLedger = cursorState.lastLedger;
@@ -180,43 +388,44 @@ export class IndexerPoller {
 
       this.latestNetworkLedger = page.latestLedger;
       const confirmedCutoff = page.latestLedger - this.confirmationLedgers;
-      let appliedCount = 0;
-      let highestLedger = cursorState.lastLedger;
+      const maxPageLedger = page.events.reduce(
+        (max, ev) => Math.max(max, ev.ledger),
+        cursorState.lastLedger,
+      );
+      const nextLedger = Math.max(maxPageLedger, page.latestLedger);
+      const nextCursor =
+        page.events.length > 0 || page.cursor
+          ? {
+              lastLedger: nextLedger,
+              lastCursor: page.cursor || cursorState.lastCursor,
+            }
+          : undefined;
 
-      for (const rawEv of page.events) {
-        highestLedger = Math.max(highestLedger, rawEv.ledger);
-        const decoded = decodeContractEvent(rawEv, this.contractKinds);
-        if (!decoded) continue;
-
-        if (decoded.type === "account_deployed") {
-          this.addWatchedContractId(decoded.account, "passkey_account");
-        }
-
-        const isFinalized = decoded.ledger <= confirmedCutoff;
-        const { applied } = await this.writer.applyEvent(decoded, isFinalized);
-        if (applied) {
-          appliedCount++;
-        }
-      }
+      const processed = await this.processEventPage({
+        rawEvents: page.events,
+        confirmedCutoff,
+        initialHighestLedger: cursorState.lastLedger,
+        nextCursor,
+      });
 
       const newlyFinalized = await this.writer.finalizeEventsUpTo(confirmedCutoff);
 
-      const nextLedger = Math.max(highestLedger, page.latestLedger);
-      if (page.events.length > 0 || page.cursor) {
-        await this.writer.saveCursor({
-          lastLedger: nextLedger,
-          lastCursor: page.cursor || cursorState.lastCursor,
-        });
-      }
       this.currentLedger = nextLedger;
       this.lastPollError = null;
+      this.eventsFetchedTotal += page.events.length;
+      this.eventsAppliedTotal += processed.applied;
+      this.eventsFailedTotal += processed.failed;
+      this.eventsFinalizedTotal += newlyFinalized;
+      this.lastPollDurationMs = Date.now() - startedAt;
 
       return {
         fetched: page.events.length,
-        applied: appliedCount,
+        applied: processed.applied,
         finalized: newlyFinalized,
       };
     } catch (err) {
+      this.pollErrorsTotal++;
+      this.lastPollDurationMs = Date.now() - startedAt;
       this.lastPollError = err instanceof Error ? err.message : String(err);
       throw err;
     }
@@ -257,30 +466,27 @@ export class IndexerPoller {
 
       const confirmedCutoff = page.latestLedger - this.confirmationLedgers;
       let maxEventLedger = currentStart;
-
+      const inRangeEvents: RawSorobanEvent[] = [];
       for (const rawEv of page.events) {
         maxEventLedger = Math.max(maxEventLedger, rawEv.ledger);
-        if (rawEv.ledger > toLedger) continue;
-        totalFetched++;
-
-        const decoded = decodeContractEvent(rawEv, this.contractKinds);
-        if (!decoded) continue;
-
-        if (decoded.type === "account_deployed") {
-          this.addWatchedContractId(decoded.account, "passkey_account");
-        }
-
-        const isFinalized = decoded.ledger <= confirmedCutoff;
-        const { applied } = await this.writer.applyEvent(decoded, isFinalized);
-        if (applied) {
-          totalApplied++;
+        if (rawEv.ledger <= toLedger) {
+          inRangeEvents.push(rawEv);
         }
       }
+      totalFetched += inRangeEvents.length;
 
-      await this.writer.saveCursor({
+      const nextCursor: IndexerCursorState = {
         lastLedger: Math.min(maxEventLedger, toLedger),
         lastCursor: page.cursor || cursor || "",
+      };
+
+      const processed = await this.processEventPage({
+        rawEvents: inRangeEvents,
+        confirmedCutoff,
+        initialHighestLedger: currentStart,
+        nextCursor,
       });
+      totalApplied += processed.applied;
 
       if (maxEventLedger >= toLedger || !page.cursor || page.cursor === cursor) {
         break;

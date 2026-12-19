@@ -158,8 +158,19 @@ function asHex(val: unknown): string {
 
 function asNumber(val: unknown): number {
   if (typeof val === "bigint") return Number(val);
-  if (typeof val === "number") return val;
-  if (typeof val === "string") return Number(val);
+  if (typeof val === "number") {
+    if (Number.isNaN(val)) {
+      throw new Error("Expected finite numeric value, got NaN");
+    }
+    return val;
+  }
+  if (typeof val === "string") {
+    const parsed = Number(val);
+    if (Number.isNaN(parsed)) {
+      throw new Error(`Expected numeric string, got ${val}`);
+    }
+    return parsed;
+  }
   throw new Error(`Expected numeric value, got ${typeof val}`);
 }
 

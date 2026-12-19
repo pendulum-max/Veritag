@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { DecodedEvent, RawSorobanEvent } from "./decoder.js";
+import type { DecodedEvent, DecodedRegistryEvent } from "./decoder.js";
 import { AlertService, type AlertContext } from "./alerts.js";
 
 export interface IndexerCursorState {
@@ -96,7 +96,8 @@ export interface IndexerWriter {
     streamId?: string,
   ): Promise<{ applied: number }>;
   finalizeEventsUpTo(confirmedLedger: number, minLedger?: number): Promise<number>;
-  close?(): Promise<void>;
+  listWatchedPasskeyAccounts?(): Promise<string[]>;
+  ensurePartitionsForLedger?(ledger: number): Promise<void>;
 }
 
 const DEFAULT_STREAM_ID = "soroban-registry";
@@ -124,6 +125,10 @@ export class InMemoryIndexerWriter implements IndexerWriter {
     { event: DecodedEvent; finalized: boolean }
   >();
   public readonly deployedAccounts = new Set<string>();
+  public readonly passkeyWallets = new Map<
+    string,
+    { credentialIds: Set<string>; recoveryAddress: string | null; deployed: boolean }
+  >();
   public readonly brands = new Map<string, { domain: string; verified: boolean }>();
   public readonly batches = new Map<
     string,
@@ -146,6 +151,19 @@ export class InMemoryIndexerWriter implements IndexerWriter {
     { serviceCenter: string; outcome: string; reportHash: string }
   >();
   public readonly provenanceEdges: ProvenanceEdge[] = [];
+
+  private getOrCreatePasskeyWallet(account: string) {
+    let wallet = this.passkeyWallets.get(account);
+    if (!wallet) {
+      wallet = { credentialIds: new Set<string>(), recoveryAddress: null, deployed: false };
+      this.passkeyWallets.set(account, wallet);
+    }
+    return wallet;
+  }
+
+  async listWatchedPasskeyAccounts(): Promise<string[]> {
+    return Array.from(this.deployedAccounts);
+  }
 
   async getCursor(streamId = DEFAULT_STREAM_ID): Promise<IndexerCursorState> {
     return this.cursors.get(streamId) ?? { lastLedger: 0, lastCursor: "" };
@@ -309,29 +327,57 @@ export class InMemoryIndexerWriter implements IndexerWriter {
       case "service_center_registered":
       case "transfer_offered":
       case "transfer_cancelled":
-      case "passkey_added":
-      case "passkey_removed":
-      case "passkey_rotated":
-      case "recovery_updated":
+      case "batch_frozen":
         break;
-      case "account_deployed":
+      case "passkey_added": {
+        const wallet = this.getOrCreatePasskeyWallet(event.account);
+        wallet.credentialIds.add(event.credentialId);
+        break;
+      }
+      case "passkey_removed": {
+        const wallet = this.passkeyWallets.get(event.account);
+        if (wallet) {
+          wallet.credentialIds.delete(event.credentialId);
+        }
+        break;
+      }
+      case "passkey_rotated": {
+        const wallet = this.getOrCreatePasskeyWallet(event.account);
+        if (event.oldCredentialId) {
+          wallet.credentialIds.delete(event.oldCredentialId);
+        }
+        wallet.credentialIds.add(event.newCredentialId);
+        break;
+      }
+      case "recovery_updated": {
+        const wallet = this.getOrCreatePasskeyWallet(event.account);
+        wallet.recoveryAddress = event.recovery;
+        break;
+      }
+      case "account_deployed": {
         this.deployedAccounts.add(event.account);
+        const wallet = this.getOrCreatePasskeyWallet(event.account);
+        wallet.deployed = true;
+        if (event.credentialId) {
+          wallet.credentialIds.add(event.credentialId);
+        }
         break;
+      }
     }
 
-    if (this.alerts && (event.type === "batch_recalled" || event.type === "unit_flagged")) {
+    if (this.alerts && this.alerts.isSubscribed(event.type)) {
       const ctx: AlertContext = {};
-      if (event.type === "batch_recalled") {
+      if (event.type === "batch_recalled" || event.type === "batch_frozen") {
         const brandInfo = this.brands.get(event.brand);
         ctx.brandDomain = brandInfo?.domain;
-      } else if (event.type === "unit_flagged") {
+      } else if (event.type === "unit_flagged" || event.type === "duplicate_attempt") {
         const unit = this.units.get(event.unitId);
         if (unit) {
           const brandInfo = this.brands.get(unit.brand);
           ctx.brandDomain = brandInfo?.domain;
         }
       }
-      await this.alerts.dispatchAlert(event, ctx);
+      await this.alerts.dispatchAlert(event as DecodedRegistryEvent, ctx);
     }
 
     return { applied: true };
@@ -356,6 +402,9 @@ export class InMemoryIndexerWriter implements IndexerWriter {
 export class PostgresIndexerWriter implements IndexerWriter {
   private readonly pool: pg.Pool;
   private readonly alerts?: AlertService;
+  private lastEnsuredBucket: number | null = null;
+  private lastEnsuredLookahead: number | null = null;
+  private lastEnsuredPartitionSize: number | null = null;
 
   constructor(databaseUrlOrPool: string | pg.Pool, alerts?: AlertService) {
     this.pool =
@@ -365,8 +414,28 @@ export class PostgresIndexerWriter implements IndexerWriter {
     this.alerts = alerts;
   }
 
+  async listWatchedPasskeyAccounts(): Promise<string[]> {
+    const res = await this.pool.query(
+      `SELECT DISTINCT wallet_address FROM passkey_wallets WHERE deployed = TRUE`,
+    );
+    return res.rows.map((row) => String(row.wallet_address));
+  }
+
   async close(): Promise<void> {
     await this.pool.end();
+  }
+
+  private getOrCreatePasskeyWallet(account: string) {
+    let wallet = this.passkeyWallets.get(account);
+    if (!wallet) {
+      wallet = { credentialIds: new Set<string>(), recoveryAddress: null, deployed: false };
+      this.passkeyWallets.set(account, wallet);
+    }
+    return wallet;
+  }
+
+  async listWatchedPasskeyAccounts(): Promise<string[]> {
+    return Array.from(this.deployedAccounts);
   }
 
   async getCursor(streamId = DEFAULT_STREAM_ID): Promise<IndexerCursorState> {
@@ -686,38 +755,107 @@ export class PostgresIndexerWriter implements IndexerWriter {
       case "recovery_updated":
         break;
 
-      case "account_deployed":
-        await client.query(
-          `UPDATE passkey_wallets SET deployed = TRUE WHERE wallet_address = $1`,
-          [event.account],
-        );
-        break;
-    }
+        case "transfer_offered":
+        case "transfer_cancelled":
+        case "batch_frozen":
+          break;
 
-    const pendingAlert =
-      this.alerts && (event.type === "batch_recalled" || event.type === "unit_flagged")
-        ? event
-        : undefined;
+        case "passkey_added":
+          await client.query(
+            `INSERT INTO passkey_wallets (credential_id, wallet_address, public_key_hex, salt_hex, recovery_address, deployed, created_at)
+             VALUES (
+               $1,
+               $2,
+               '',
+               '',
+               (SELECT recovery_address FROM passkey_wallets WHERE wallet_address = $2 LIMIT 1),
+               TRUE,
+               $3
+             )
+             ON CONFLICT (credential_id) DO UPDATE
+             SET wallet_address = EXCLUDED.wallet_address,
+                 deployed = TRUE`,
+            [event.credentialId, event.account, event.createdAt],
+          );
+          break;
+
+        case "passkey_removed":
+          await client.query(
+            `DELETE FROM passkey_wallets WHERE wallet_address = $1 AND credential_id = $2`,
+            [event.account, event.credentialId],
+          );
+          break;
+
+        case "passkey_rotated":
+          await client.query(
+            `INSERT INTO passkey_wallets (credential_id, wallet_address, public_key_hex, salt_hex, recovery_address, deployed, created_at)
+             VALUES (
+               $1,
+               $2,
+               '',
+               '',
+               (SELECT recovery_address FROM passkey_wallets WHERE wallet_address = $2 LIMIT 1),
+               TRUE,
+               $3
+             )
+             ON CONFLICT (credential_id) DO UPDATE
+             SET wallet_address = EXCLUDED.wallet_address,
+                 deployed = TRUE`,
+            [event.newCredentialId, event.account, event.createdAt],
+          );
+          if (event.oldCredentialId) {
+            await client.query(
+              `DELETE FROM passkey_wallets WHERE wallet_address = $1 AND credential_id = $2`,
+              [event.account, event.oldCredentialId],
+            );
+          }
+          break;
+
+        case "recovery_updated":
+          await client.query(
+            `UPDATE passkey_wallets SET recovery_address = $2 WHERE wallet_address = $1`,
+            [event.account, event.recovery],
+          );
+          break;
+
+        case "account_deployed": {
+          const updateRes = await client.query(
+            `UPDATE passkey_wallets SET deployed = TRUE WHERE wallet_address = $1`,
+            [event.account],
+          );
+          if ((updateRes.rowCount ?? 0) === 0 && event.credentialId) {
+            await client.query(
+              `INSERT INTO passkey_wallets (credential_id, wallet_address, public_key_hex, salt_hex, deployed, created_at)
+               VALUES ($1, $2, '', $3, TRUE, $4)
+               ON CONFLICT (credential_id) DO UPDATE
+               SET wallet_address = EXCLUDED.wallet_address,
+                   deployed = TRUE`,
+              [event.credentialId, event.account, event.salt ?? "", event.createdAt],
+            );
+          }
+          break;
+        }
+      }
 
     return { applied: true, pendingAlert };
   }
 
-  private async dispatchAlerts(events: ReadonlyArray<DecodedEvent>): Promise<void> {
-    if (!this.alerts) return;
-    for (const event of events) {
-      const ctx: AlertContext = {};
-      if (event.type === "batch_recalled") {
-        const dr = await this.pool.query(
-          "SELECT domain FROM brands WHERE address = $1",
-          [event.brand],
-        );
-        ctx.brandDomain = dr.rows[0]?.domain as string | undefined;
-      } else if (event.type === "unit_flagged") {
-        const dr = await this.pool.query(
-          "SELECT b.domain FROM units u JOIN brands b ON u.brand = b.address WHERE u.unit_id = $1",
-          [event.unitId],
-        );
-        ctx.brandDomain = dr.rows[0]?.domain as string | undefined;
+      if (this.alerts && this.alerts.isSubscribed(event.type)) {
+        const ctx: AlertContext = {};
+        if (event.type === "batch_recalled" || event.type === "batch_frozen") {
+          const dr = await this.pool.query(
+            "SELECT domain FROM brands WHERE address = $1",
+            [event.brand],
+          );
+          ctx.brandDomain = dr.rows[0]?.domain as string | undefined;
+        } else if (event.type === "unit_flagged" || event.type === "duplicate_attempt") {
+          const dr = await this.pool.query(
+            "SELECT b.domain FROM units u JOIN brands b ON u.brand = b.address WHERE u.unit_id = $1",
+            [event.unitId],
+          );
+          ctx.brandDomain = dr.rows[0]?.domain as string | undefined;
+        }
+        await this.alerts.dispatchAlert(event as DecodedRegistryEvent, ctx);
       }
       await this.alerts.dispatchAlert(event, ctx);
     }
@@ -762,21 +900,52 @@ export class PostgresIndexerWriter implements IndexerWriter {
 
   /**
    * Creates future 100,000-ledger partitions for `raw_events` and `unit_transfers`.
+   * Validates integer bounds and memoizes the last ensured partition bucket so DDL
+   * only runs when crossing a partition boundary.
    */
   async ensurePartitionsForLedger(
     currentLedger: number,
     lookaheadPartitions = 1,
     partitionSize = DEFAULT_PARTITION_SIZE,
   ): Promise<void> {
+    if (!Number.isSafeInteger(currentLedger) || currentLedger < 0) {
+      throw new Error(`Invalid currentLedger: ${currentLedger}`);
+    }
+    if (!Number.isSafeInteger(lookaheadPartitions) || lookaheadPartitions < 0) {
+      throw new Error(`Invalid lookaheadPartitions: ${lookaheadPartitions}`);
+    }
+    if (!Number.isSafeInteger(partitionSize) || partitionSize <= 0) {
+      throw new Error(`Invalid partitionSize: ${partitionSize}`);
+    }
+
     const baseBucket = Math.floor(currentLedger / partitionSize) * partitionSize;
+    if (
+      this.lastEnsuredBucket === baseBucket &&
+      this.lastEnsuredLookahead === lookaheadPartitions &&
+      this.lastEnsuredPartitionSize === partitionSize
+    ) {
+      return;
+    }
+
     for (let i = 0; i <= lookaheadPartitions; i++) {
       const start = baseBucket + i * partitionSize;
       const end = start + partitionSize;
+      if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end)) {
+        throw new Error(`Partition bounds exceed safe integer range: ${start}..${end}`);
+      }
       for (const table of ["raw_events", "unit_transfers"] as const) {
+        const partitionName = `${table}_p${start}`;
+        if (!/^[a-z_]+_p\d+$/.test(partitionName)) {
+          throw new Error(`Unsafe partition identifier: ${partitionName}`);
+        }
         await this.pool.query(
-          `CREATE TABLE IF NOT EXISTS ${table}_p${start} PARTITION OF ${table} FOR VALUES FROM (${start}) TO (${end})`,
+          `CREATE TABLE IF NOT EXISTS ${partitionName} PARTITION OF ${table} FOR VALUES FROM (${start}) TO (${end})`,
         );
       }
     }
+
+    this.lastEnsuredBucket = baseBucket;
+    this.lastEnsuredLookahead = lookaheadPartitions;
+    this.lastEnsuredPartitionSize = partitionSize;
   }
 }

@@ -128,12 +128,7 @@ export class IndexerPoller {
   private latestNetworkLedger: number | null = null;
   private currentLedger = 0;
   private lastPollError: string | null = null;
-  private eventsFetchedTotal = 0;
-  private eventsAppliedTotal = 0;
-  private eventsFinalizedTotal = 0;
-  private eventsFailedTotal = 0;
-  private pollErrorsTotal = 0;
-  private lastPollDurationMs = 0;
+  private hydrated = false;
 
   constructor(options: IndexerPollerOptions) {
     const initialIds =
@@ -165,6 +160,22 @@ export class IndexerPoller {
     if (kind) {
       this.contractKinds.set(contractId, kind);
     }
+  }
+
+  /**
+   * Hydrates dynamically discovered passkey account contracts from the writer
+   * so restarted pollers continue watching previously deployed wallets.
+   */
+  async hydrateWatchedContracts(): Promise<string[]> {
+    this.hydrated = true;
+    if (!this.writer.listWatchedPasskeyAccounts) {
+      return [];
+    }
+    const accounts = await this.writer.listWatchedPasskeyAccounts();
+    for (const account of accounts) {
+      this.addWatchedContractId(account, "passkey_account");
+    }
+    return accounts;
   }
 
   /**
@@ -363,6 +374,9 @@ export class IndexerPoller {
   async pollOnce(): Promise<{ fetched: number; applied: number; finalized: number }> {
     const startedAt = Date.now();
     try {
+      if (!this.hydrated) {
+        await this.hydrateWatchedContracts();
+      }
       const cursorState = await this.writer.getCursor();
       this.currentLedger = cursorState.lastLedger;
 
@@ -388,25 +402,30 @@ export class IndexerPoller {
 
       this.latestNetworkLedger = page.latestLedger;
       const confirmedCutoff = page.latestLedger - this.confirmationLedgers;
-      const maxPageLedger = page.events.reduce(
-        (max, ev) => Math.max(max, ev.ledger),
-        cursorState.lastLedger,
-      );
-      const nextLedger = Math.max(maxPageLedger, page.latestLedger);
-      const nextCursor =
-        page.events.length > 0 || page.cursor
-          ? {
-              lastLedger: nextLedger,
-              lastCursor: page.cursor || cursorState.lastCursor,
-            }
-          : undefined;
+      let appliedCount = 0;
+      let highestLedger = cursorState.lastLedger;
 
-      const processed = await this.processEventPage({
-        rawEvents: page.events,
-        confirmedCutoff,
-        initialHighestLedger: cursorState.lastLedger,
-        nextCursor,
-      });
+      const partitionTargetLedger = page.events.reduce(
+        (max, ev) => Math.max(max, ev.ledger),
+        Math.max(cursorState.lastLedger, page.latestLedger),
+      );
+      await this.writer.ensurePartitionsForLedger?.(partitionTargetLedger);
+
+      for (const rawEv of page.events) {
+        highestLedger = Math.max(highestLedger, rawEv.ledger);
+        const decoded = decodeContractEvent(rawEv, this.contractKinds);
+        if (!decoded) continue;
+
+        if (decoded.type === "account_deployed") {
+          this.addWatchedContractId(decoded.account, "passkey_account");
+        }
+
+        const isFinalized = decoded.ledger <= confirmedCutoff;
+        const { applied } = await this.writer.applyEvent(decoded, isFinalized);
+        if (applied) {
+          appliedCount++;
+        }
+      }
 
       const newlyFinalized = await this.writer.finalizeEventsUpTo(confirmedCutoff);
 
@@ -443,6 +462,10 @@ export class IndexerPoller {
       throw new Error("Invalid backfill ledger range");
     }
 
+    if (!this.hydrated) {
+      await this.hydrateWatchedContracts();
+    }
+
     let cursor: string | undefined;
     let currentStart = fromLedger;
     let pages = 0;
@@ -466,7 +489,13 @@ export class IndexerPoller {
 
       const confirmedCutoff = page.latestLedger - this.confirmationLedgers;
       let maxEventLedger = currentStart;
-      const inRangeEvents: RawSorobanEvent[] = [];
+
+      const partitionTargetLedger = page.events.reduce(
+        (max, ev) => (ev.ledger <= toLedger ? Math.max(max, ev.ledger) : max),
+        currentStart,
+      );
+      await this.writer.ensurePartitionsForLedger?.(partitionTargetLedger);
+
       for (const rawEv of page.events) {
         maxEventLedger = Math.max(maxEventLedger, rawEv.ledger);
         if (rawEv.ledger <= toLedger) {

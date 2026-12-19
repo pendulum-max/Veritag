@@ -196,6 +196,13 @@ export async function shutdown(resources: {
 }
 
 async function main(): Promise<void> {
+  const hydratedAccounts = await poller.hydrateWatchedContracts();
+  if (hydratedAccounts.length > 0) {
+    console.log(
+      `[indexer] Hydrated ${hydratedAccounts.length} passkey account contract(s) from storage`,
+    );
+  }
+
   const args = parseCliArgs(process.argv.slice(2));
   if (args.backfill) {
     try {

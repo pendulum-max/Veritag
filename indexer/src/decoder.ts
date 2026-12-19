@@ -140,6 +140,15 @@ export type DecodedRegistryEvent =
       brand: string;
       batchId: string;
       reasonHash: string;
+    }
+  | {
+      type: "batch_frozen";
+      id: string;
+      ledger: number;
+      txHash: string;
+      createdAt: string;
+      brand: string;
+      batchId: string;
     };
 
 function toScVal(item: xdr.ScVal | string): xdr.ScVal {
@@ -322,6 +331,14 @@ export function decodeRegistryEvent(raw: RawSorobanEvent): DecodedRegistryEvent 
         brand: String(topicsNative[1]),
         batchId: asHex(topicsNative[2]),
         reasonHash: asHex(data.reason_hash),
+      };
+
+    case "batch_frozen":
+      return {
+        ...base,
+        type: "batch_frozen",
+        brand: String(topicsNative[1]),
+        batchId: asHex(topicsNative[2]),
       };
 
     default:

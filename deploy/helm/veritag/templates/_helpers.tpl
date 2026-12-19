@@ -38,3 +38,14 @@ Selector labels
 app.kubernetes.io/name: {{ include "veritag.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/*
+Resolved ExternalSecret target secret name
+*/}}
+{{- define "veritag.externalSecretName" -}}
+{{- if .Values.externalSecrets.targetSecretName }}
+{{- .Values.externalSecrets.targetSecretName }}
+{{- else }}
+{{- printf "%s-secrets" (include "veritag.fullname" .) }}
+{{- end }}
+{{- end }}

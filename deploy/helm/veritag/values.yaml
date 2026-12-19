@@ -30,6 +30,9 @@ backend:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
   env:
     STELLAR_NETWORK: "testnet"
     SOROBAN_RPC_URL: "https://soroban-testnet.stellar.org"
@@ -38,8 +41,14 @@ backend:
     USE_POSTGRES_DB: "true"
     USE_S3_STORAGE: "true"
   envFromSecret: ""   # name of a K8s Secret with DATABASE_URL, JWT_SECRET, etc.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
 
 # Indexer service
+# NOTE: The indexer is a singleton (single cursor in indexer_state without leader election).
+# Do not scale above 1 replica or enable HPA; Deployment strategy is fixed to Recreate.
 indexer:
   replicaCount: 1
   image:
@@ -56,15 +65,14 @@ indexer:
     limits:
       cpu: 250m
       memory: 256Mi
-  autoscaling:
-    enabled: false
-    minReplicas: 1
-    maxReplicas: 3
-    targetCPUUtilizationPercentage: 70
   env:
     INDEXER_POLL_INTERVAL_MS: "5000"
     INDEXER_CONFIRMATION_LEDGERS: "2"
   envFromSecret: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
 
 # Web (Next.js) service
 web:
@@ -88,9 +96,53 @@ web:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
   env:
     NEXT_PUBLIC_API_URL: "https://api.veritag.example.com"
   envFromSecret: ""
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+
+# Database migration Helm hook Job (pre-install, pre-upgrade)
+migrations:
+  enabled: true
+  backoffLimit: 3
+  activeDeadlineSeconds: 300
+  ttlSecondsAfterFinished: 600
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+# Periodic database partition / vacuum & Soroban TTL maintenance CronJob
+maintenance:
+  cronJob:
+    enabled: false
+    schedule: "0 3 * * *"
+    concurrencyPolicy: Forbid
+    successfulJobsHistoryLimit: 3
+    failedJobsHistoryLimit: 3
+    args:
+      - "--vacuum"
+      - "--ensure-partitions"
+    ttlSweep:
+      enabled: false
+      command: []
+      args: []
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
 
 # Ingress
 ingress:
@@ -114,20 +166,33 @@ ingress:
   #      - veritag.example.com
   #      - api.veritag.example.com
 
-# PostgreSQL (sub-chart or external)
-postgresql:
+# NetworkPolicy (default-deny ingress + scoped ingress/egress per component)
+networkPolicy:
   enabled: false
-  external:
-    host: ""
-    port: 5432
-    database: veritag
+  ingressNamespaceSelector: {}
+  egressCIDRs:
+    - 0.0.0.0/0
 
-# MinIO (sub-chart or external)
-minio:
+# Prometheus ServiceMonitor (monitoring.coreos.com/v1)
+metrics:
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    interval: 30s
+    scrapeTimeout: 10s
+    path: /metrics
+    labels: {}
+    annotations: {}
+
+# External Secrets Operator (external-secrets.io/v1beta1)
+externalSecrets:
   enabled: false
-  external:
-    endpoint: ""
-    bucket: veritag-files
+  refreshInterval: 1h
+  secretStoreRef:
+    name: ""
+    kind: ClusterSecretStore
+  targetSecretName: ""
+  data: []
 
 # Common labels appended to all resources
 commonLabels: {}

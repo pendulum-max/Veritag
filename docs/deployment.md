@@ -88,14 +88,21 @@ helm install veritag deploy/helm/veritag \
 | `backend.autoscaling.minReplicas` | `2` | HPA minimum replicas |
 | `backend.autoscaling.maxReplicas` | `10` | HPA maximum replicas |
 | `backend.autoscaling.targetCPUUtilizationPercentage` | `70` | HPA CPU target |
-| `indexer.replicaCount` | `1` | Number of indexer pods |
+| `backend.podDisruptionBudget.enabled` | `true` | Enable `PodDisruptionBudget` for the backend (`minAvailable: 1`) |
+| `indexer.replicaCount` | `1` | Number of indexer pods (must remain `1`; singleton without leader election) |
 | `indexer.image.tag` | `latest` | Indexer image tag |
 | `indexer.envFromSecret` | `""` | Name of a K8s Secret for the indexer |
-| `indexer.autoscaling.enabled` | `false` | Enable HPA for the indexer |
 | `web.replicaCount` | `2` | Number of web pods |
 | `web.image.tag` | `latest` | Web image tag |
 | `web.envFromSecret` | `""` | Name of a K8s Secret for the web service |
 | `web.autoscaling.enabled` | `false` | Enable HPA for the web service |
+| `web.podDisruptionBudget.enabled` | `true` | Enable `PodDisruptionBudget` for the web service (`minAvailable: 1`) |
+| `migrations.enabled` | `true` | Run `pnpm --filter @veritag/backend db:migrate` as a `pre-install,pre-upgrade` Helm hook Job |
+| `maintenance.cronJob.enabled` | `false` | Enable periodic DB maintenance (`--vacuum` / `--ensure-partitions`) and optional TTL sweep CronJob |
+| `maintenance.cronJob.schedule` | `"0 3 * * *"` | Cron schedule for the maintenance CronJob |
+| `networkPolicy.enabled` | `false` | Enable default-deny ingress and scoped ingress/egress `NetworkPolicy` resources |
+| `metrics.serviceMonitor.enabled` | `false` | Create a Prometheus `ServiceMonitor` (`monitoring.coreos.com/v1`) for the backend |
+| `externalSecrets.enabled` | `false` | Create an `ExternalSecret` (`external-secrets.io/v1beta1`) syncing secrets into the cluster |
 | `ingress.enabled` | `true` | Deploy an Ingress resource |
 | `ingress.className` | `nginx` | `ingressClassName` on the Ingress |
 | `ingress.hosts` | see values.yaml | List of host/path/service routing rules |
@@ -286,7 +293,44 @@ When `autoscaling.enabled` is `true`, the `replicaCount` field is ignored and th
 kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
 ```
 
-The same `autoscaling` block is available under `indexer` and `web`.
+The same `autoscaling` block is available under `web`. The `indexer` service is a singleton (single cursor in `indexer_state` without leader election) and uses `strategy: Recreate` with `replicaCount: 1`; autoscaling is intentionally disabled for the indexer.
+
+## Database Migrations & Maintenance CronJob
+
+### Pre-Install / Pre-Upgrade Migration Hook
+
+By default (`migrations.enabled: true`), the chart deploys a Helm hook `Job` (`templates/db-migrate-job.yaml`) annotated with `helm.sh/hook: pre-install,pre-upgrade`. Before backend and indexer pods roll out, the Job runs:
+
+```bash
+pnpm --filter @veritag/backend db:migrate
+```
+
+It reuses the backend image, `backend.env`, and `backend.envFromSecret` (or the `ExternalSecret` target secret when `externalSecrets.enabled: true`). To manage migrations externally, disable the hook:
+
+```yaml
+migrations:
+  enabled: false
+```
+
+### Partition, Vacuum & Soroban TTL Maintenance CronJob
+
+To schedule periodic database partition pre-creation, vacuuming, and optional Soroban TTL sweeps, enable `maintenance.cronJob` (`templates/maintenance-cronjob.yaml`):
+
+```yaml
+maintenance:
+  cronJob:
+    enabled: true
+    schedule: "0 3 * * *"
+    args:
+      - "--vacuum"
+      - "--ensure-partitions"
+    ttlSweep:
+      enabled: false
+      command: []
+      args: []
+```
+
+When enabled, the CronJob runs `pnpm --filter @veritag/backend db:migrate --vacuum --ensure-partitions` on the configured schedule (`concurrencyPolicy: Forbid`). Set `maintenance.cronJob.ttlSweep.enabled: true` with the desired `command`/`args` to run Soroban TTL sweeps in the same scheduled job.
 
 ## Cloud-Specific Notes
 
@@ -347,11 +391,11 @@ kubectl delete namespace veritag
 
 Each service exposes a health endpoint used by liveness and readiness probes:
 
-| Service | Probe path | Port |
-|---|---|---|
-| Backend | `/health` | 4000 |
-| Indexer | `/healthz` | 8080 |
-| Web | `/` | 3000 |
+| Service | Liveness path | Readiness path | Port |
+|---|---|---|---|
+| Backend | `/health` | `/health/ready` | 4000 |
+| Indexer | `/healthz` | `/healthz` | 8080 |
+| Web | `/` | `/` | 3000 |
 
 The web service does not have a dedicated health endpoint; probes hit `/`. If your Next.js build adds an `api/health` route, you can override the probe path with a custom values overlay.
 

@@ -1,0 +1,77 @@
+{{- if .Values.maintenance.cronJob.enabled }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "veritag.fullname" . }}-maintenance
+  labels:
+    {{- include "veritag.labels" . | nindent 4 }}
+    app.kubernetes.io/component: maintenance
+spec:
+  schedule: {{ .Values.maintenance.cronJob.schedule | quote }}
+  concurrencyPolicy: {{ .Values.maintenance.cronJob.concurrencyPolicy }}
+  successfulJobsHistoryLimit: {{ .Values.maintenance.cronJob.successfulJobsHistoryLimit }}
+  failedJobsHistoryLimit: {{ .Values.maintenance.cronJob.failedJobsHistoryLimit }}
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            {{- include "veritag.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: maintenance
+        spec:
+          restartPolicy: OnFailure
+          {{- with .Values.global.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          containers:
+            - name: db-maintenance
+              image: "{{ if .Values.global.imageRegistry }}{{ .Values.global.imageRegistry }}/{{ end }}{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag }}"
+              imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+              command:
+                - pnpm
+                - --filter
+                - "@veritag/backend"
+                - db:migrate
+              {{- with .Values.maintenance.cronJob.args }}
+              args:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              env:
+                {{- range $key, $value := .Values.backend.env }}
+                - name: {{ $key }}
+                  value: {{ $value | quote }}
+                {{- end }}
+              {{- if or .Values.backend.envFromSecret .Values.externalSecrets.enabled }}
+              envFrom:
+                - secretRef:
+                    name: {{ .Values.backend.envFromSecret | default (include "veritag.externalSecretName" .) }}
+              {{- end }}
+              resources:
+                {{- toYaml .Values.maintenance.cronJob.resources | nindent 16 }}
+            {{- if .Values.maintenance.cronJob.ttlSweep.enabled }}
+            - name: ttl-sweep
+              image: "{{ if .Values.global.imageRegistry }}{{ .Values.global.imageRegistry }}/{{ end }}{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag }}"
+              imagePullPolicy: {{ .Values.backend.image.pullPolicy }}
+              {{- with .Values.maintenance.cronJob.ttlSweep.command }}
+              command:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              {{- with .Values.maintenance.cronJob.ttlSweep.args }}
+              args:
+                {{- toYaml . | nindent 16 }}
+              {{- end }}
+              env:
+                {{- range $key, $value := .Values.backend.env }}
+                - name: {{ $key }}
+                  value: {{ $value | quote }}
+                {{- end }}
+              {{- if or .Values.backend.envFromSecret .Values.externalSecrets.enabled }}
+              envFrom:
+                - secretRef:
+                    name: {{ .Values.backend.envFromSecret | default (include "veritag.externalSecretName" .) }}
+              {{- end }}
+              resources:
+                {{- toYaml .Values.maintenance.cronJob.resources | nindent 16 }}
+            {{- end }}
+{{- end }}

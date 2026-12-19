@@ -20,7 +20,54 @@
     "retired": "Unit Retired",
     "unknown": "Unknown / Unverified Product",
     "scanQr": "Scan Product QR",
-    "checkSerial": "Verify Serial"
+    "checkSerial": "Verify Serial",
+    "heroBadge": "Merkle Batch Commits · Lazy Soroban Activation · Passkey Wallets",
+    "heroTitle": "Know what you're buying. Prove what you own.",
+    "heroSubtitle": "Veritag anchors entire production batches to Stellar Soroban in a single Merkle root, defeats QR cloning with hidden scratch-off secrets, and turns product warranties into transferable records that follow resale.",
+    "demosLabel": "Instant Verification Demos",
+    "formTitle": "Verify a Product Tag",
+    "formSubtitle": "Scan a Veritag QR code on your phone or inspect any serial number directly against Soroban.",
+    "brandAddressLabel": "Brand Stellar Address",
+    "batchIdLabel": "Batch ID (32-byte Hex)",
+    "serialLabel": "Unit Serial Number",
+    "verifyButton": "Verify On-Chain",
+    "status": {
+      "AuthenticInactive": {
+        "badge": "Authentic · Unclaimed",
+        "title": "Genuine Factory Unit — Ready for First Activation",
+        "description": "This serial belongs to a verified manufacturer Merkle batch on Stellar and has never been claimed."
+      },
+      "AuthenticActive": {
+        "badge": "Authentic · Activated",
+        "title": "Genuine Registered Product",
+        "description": "Verified on-chain with active provenance and tamper-proof warranty tracking."
+      },
+      "AlreadyClaimedWarning": {
+        "badge": "Warning · Duplicate Claim Detected",
+        "title": "Already Claimed — Potential Cloned Label or Resale Unit",
+        "description": "Multiple activation attempts were recorded against this unit's secret. If sold as factory-sealed, treat with caution."
+      },
+      "Flagged": {
+        "badge": "Alert · Unit Flagged",
+        "title": "Flagged by Manufacturer",
+        "description": "The brand has flagged this specific serial number due to theft, diversion, or counterfeit evidence."
+      },
+      "Recalled": {
+        "badge": "Safety Alert · Batch Recalled",
+        "title": "Product Recall Active",
+        "description": "The manufacturer has issued an on-chain recall for this production batch. Do not use or resell this item."
+      },
+      "Retired": {
+        "badge": "Retired · Replaced Under Warranty",
+        "title": "Original Unit Retired",
+        "description": "This unit was permanently retired following an authorized warranty replacement."
+      },
+      "Unknown": {
+        "badge": "Unrecognized Serial",
+        "title": "Not Found in Any Committed Batch",
+        "description": "No valid Merkle batch commitment matches this QR code on Stellar. Likely counterfeit or invalid link."
+      }
+    }
   },
   "activation": {
     "title": "Activate Warranty",
@@ -28,7 +75,15 @@
     "scratchSecretLabel": "Scratch-off Secret",
     "activateButton": "Activate & Claim Ownership",
     "activating": "Activating on Soroban...",
-    "success": "Warranty activated and anchored to your wallet."
+    "success": "Warranty activated and anchored to your wallet.",
+    "drawerTitle": "Claim & Activate Warranty",
+    "drawerSubtitle": "Reveal the hidden scratch-off code inside the sealed packaging to mint your unit record on Stellar with zero XLM gas fees (sponsored).",
+    "openDrawer": "Open Activation Drawer",
+    "closeDrawer": "Close activation drawer",
+    "ownerWalletLabel": "Owner Wallet Address (Passkey C... or Stellar G...)",
+    "createPasskey": "+ Create Passkey Wallet",
+    "useQuickSigner": "Use Quick Signer",
+    "activateProductButton": "Activate Product & Start Warranty"
   },
   "ownership": {
     "portalTitle": "My Authentic Products & Warranties",
@@ -43,7 +98,10 @@
     "redeemSubtitle": "Buying a second-hand item? Enter the Unit ID and seller's one-time code to claim ownership and preserve its remaining warranty.",
     "unitIdLabel": "Unit ID",
     "transferCodeInputLabel": "One-Time Transfer Code",
-    "redeemButton": "Redeem & Transfer Ownership"
+    "redeemButton": "Redeem & Transfer Ownership",
+    "downloadCertificate": "Download Warranty Certificate",
+    "fileClaim": "File Claim",
+    "serviceCenterPlaceholder": "Service Center G..."
   },
   "warranty": {
     "claimTitle": "Submit Warranty Claim",
@@ -75,7 +133,18 @@
   "recalls": {
     "bannerTitle": "Safety Recall Notice",
     "bannerMessage": "This production batch has been recalled by the manufacturer. Please stop using the product and contact an authorized service center.",
-    "recalledBadge": "Recalled"
+    "recalledBadge": "Recalled",
+    "urgentRecall": "Urgent Safety Recall",
+    "officialTitle": "Official Product Recall Notice",
+    "defaultNotice": "Stop using this product immediately. This production batch has been recalled on-chain by the manufacturer due to a verified safety or quality hazard. Do not transfer, resell, or attempt warranty activation.",
+    "reasonCodeLabel": "Recall Reason Code:",
+    "issuerLabel": "Issuer:",
+    "batchIdLabel": "Batch ID:",
+    "serialLabel": "Serial:",
+    "hotlineLabel": "Safety Hotline:",
+    "disabledNotice": "All warranty activation and ownership transfer actions are permanently disabled for recalled units.",
+    "fileReturnButton": "File Recall Return / Contact Support",
+    "acknowledgeButton": "Acknowledge & View Details"
   },
   "wallet": {
     "modalTitle": "Connect Stellar Wallet",
@@ -108,5 +177,47 @@
     "troubleshootSteps": "Ensure popups and WebAuthn are enabled for this site, and verify you are using HTTPS or localhost.",
     "createButton": "Create Passkey Wallet",
     "creatingButton": "Waiting for Biometric Prompt..."
+  },
+  "common": {
+    "close": "Close",
+    "cancel": "Cancel",
+    "loading": "Loading...",
+    "submit": "Submit",
+    "save": "Save",
+    "serial": "Serial",
+    "unitId": "Unit ID",
+    "brandAddress": "Brand Address",
+    "batchId": "Batch ID",
+    "verifyOnChain": "Verify On-Chain"
+  },
+  "brand": {
+    "consoleTitle": "Manufacturer Brand Console",
+    "consoleSubtitle": "Commit production batches in a single Soroban write, export print-line SVG QR & scratch-off secrets, and manage recalls.",
+    "connectFreighter": "Connect Freighter",
+    "useBrandSigner": "Use Brand Signer",
+    "verifiedToml": "stellar.toml Verified · {{domain}}",
+    "unverifiedToml": "Unverified · {{domain}}",
+    "commitBatchTitle": "Commit New Production Batch",
+    "batchCodeLabel": "Batch Lot Code",
+    "productModelLabel": "Product Model / Metadata",
+    "unitsLabel": "Units",
+    "warrantyMonthsLabel": "Warranty (Mo)",
+    "commitBatchButton": "Generate Merkle Root & Commit",
+    "registryTitle": "Domain & Service Center Registry",
+    "verifyTomlButton": "Verify TOML",
+    "authorizeCenterLabel": "Authorize Service Center (G...)",
+    "openPrintPreview": "Open Print Preview",
+    "closePreview": "Close Preview"
+  },
+  "service": {
+    "queueTitle": "Authorized Service Center Queue",
+    "queueSubtitle": "Validate unit warranty eligibility on-chain and anchor signed diagnostic report hashes to Soroban.",
+    "connectSigner": "Connect Service Center Signer",
+    "allBrands": "All Authorized Brands",
+    "pendingOnly": "Pending Queue Only",
+    "allClaims": "Showing All Claims",
+    "emptyQueue": "No matching warranty claims in queue.",
+    "inspectResolve": "Inspect & Resolve",
+    "downloadReport": "Download Diagnostic Report"
   }
 }

@@ -2,6 +2,7 @@
 
 import confetti from "canvas-confetti";
 import { useEffect } from "react";
+import { useI18n } from "@/lib/i18n";
 import type { VerificationStatus } from "@/lib/stellar";
 
 const STATUS_META: Record<
@@ -108,6 +109,7 @@ export function StatusBanner({
   status,
   isFirstActivation = status === "AuthenticInactive",
 }: StatusBannerProps) {
+  const { t } = useI18n();
   const meta = STATUS_META[status];
 
   useEffect(() => {
@@ -152,10 +154,14 @@ export function StatusBanner({
     >
       <div className="inline-flex items-center gap-2 rounded-full bg-white/80 px-3 py-1 text-xs font-semibold uppercase tracking-wider shadow-sm dark:bg-slate-900/80 dark:text-slate-100">
         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${meta.dotClasses}`} />
-        {meta.badge}
+        {t(`verification.status.${status}.badge`)}
       </div>
-      <h1 className="mt-3 text-xl font-bold tracking-tight sm:text-3xl">{meta.title}</h1>
-      <p className="mt-2 text-sm leading-relaxed opacity-90">{meta.description}</p>
+      <h1 className="mt-3 text-xl font-bold tracking-tight sm:text-3xl">
+        {t(`verification.status.${status}.title`)}
+      </h1>
+      <p className="mt-2 text-sm leading-relaxed opacity-90">
+        {t(`verification.status.${status}.description`)}
+      </p>
     </section>
   );
 }

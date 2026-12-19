@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
 import { PUBLIC_CONFIG } from "@/lib/stellar";
 import { useFocusTrap } from "@/lib/use-focus-trap";
 import { useWallet } from "@/lib/wallet-context";
@@ -22,6 +23,7 @@ export function ActivationDrawer({
   disabled = false,
 }: ActivationDrawerProps) {
   const router = useRouter();
+  const { t } = useI18n();
   const { session, connectPasskey, connectRoleKeypair, signContractAction } = useWallet();
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [secret, setSecret] = useState("");
@@ -116,7 +118,7 @@ export function ActivationDrawer({
           htmlFor={secretInputId}
           className="block text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300"
         >
-          Scratch-Off Secret Code
+          {t("activation.scratchSecretLabel")}
         </label>
         <input
           id={secretInputId}
@@ -135,7 +137,7 @@ export function ActivationDrawer({
             htmlFor={ownerInputId}
             className="block text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300"
           >
-            Owner Wallet Address (Passkey C... or Stellar G...)
+            {t("activation.ownerWalletLabel")}
           </label>
           <div className="flex items-center gap-3">
             <button
@@ -143,14 +145,14 @@ export function ActivationDrawer({
               onClick={handlePasskeyCreate}
               className="text-xs font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300"
             >
-              + Create Passkey Wallet
+              {t("activation.createPasskey")}
             </button>
             <button
               type="button"
               onClick={handleDemoOwnerConnect}
               className="text-xs font-semibold text-slate-700 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white"
             >
-              Use Quick Signer
+              {t("activation.useQuickSigner")}
             </button>
           </div>
         </div>
@@ -170,9 +172,7 @@ export function ActivationDrawer({
         disabled={submitting}
         className="w-full rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white transition hover:bg-slate-800 disabled:opacity-50 dark:bg-blue-600 dark:hover:bg-blue-500"
       >
-        {submitting
-          ? "Verifying Merkle Proof & Sponsoring Tx..."
-          : "Activate Product & Start Warranty"}
+        {submitting ? t("activation.activating") : t("activation.activateProductButton")}
       </button>
 
       <div role="status" aria-live="polite" className="min-h-[1.25rem]">
@@ -197,11 +197,10 @@ export function ActivationDrawer({
               id={`${titleId}-summary`}
               className="text-lg font-semibold text-slate-900 dark:text-slate-100"
             >
-              Claim &amp; Activate Warranty
+              {t("activation.drawerTitle")}
             </h2>
             <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
-              Reveal the hidden scratch-off code inside the sealed packaging to mint your unit
-              record on Stellar with zero XLM gas fees (sponsored).
+              {t("activation.drawerSubtitle")}
             </p>
           </div>
           <button
@@ -211,7 +210,7 @@ export function ActivationDrawer({
             aria-expanded={isOpen}
             className="rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
           >
-            Open Activation Drawer
+            {t("activation.openDrawer")}
           </button>
         </div>
       </section>
@@ -234,16 +233,16 @@ export function ActivationDrawer({
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h2 id={titleId} className="text-lg font-semibold text-slate-900 dark:text-slate-100">
-                  Claim &amp; Activate Warranty
+                  {t("activation.drawerTitle")}
                 </h2>
                 <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">
-                  Serial: <span className="font-mono font-semibold">{serial}</span>
+                  {t("common.serial")}: <span className="font-mono font-semibold">{serial}</span>
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                aria-label="Close activation drawer"
+                aria-label={t("activation.closeDrawer")}
                 className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white"
               >
                 <svg

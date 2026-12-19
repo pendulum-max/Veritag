@@ -20,7 +20,54 @@
     "retired": "设备已报废",
     "unknown": "未知 / 未验证产品",
     "scanQr": "扫描产品二维码",
-    "checkSerial": "验证序列号"
+    "checkSerial": "验证序列号",
+    "heroBadge": "Merkle 批次提交 · Soroban 延迟激活 · 通行密钥钱包",
+    "heroTitle": "买得明白，拥有有据。",
+    "heroSubtitle": "Veritag 将整个生产批次通过单个 Merkle 根锚定到 Stellar Soroban，利用隐藏刮刮卡密钥防止二维码克隆，并将产品保修转化为可随转售流转的链上凭证。",
+    "demosLabel": "即时验证演示",
+    "formTitle": "验证产品标签",
+    "formSubtitle": "用手机扫描 Veritag 二维码，或直接在 Soroban 上查询任意序列号。",
+    "brandAddressLabel": "品牌 Stellar 地址",
+    "batchIdLabel": "批次 ID（32 字节十六进制）",
+    "serialLabel": "设备序列号",
+    "verifyButton": "链上验证",
+    "status": {
+      "AuthenticInactive": {
+        "badge": "正品 · 未认领",
+        "title": "原厂正品 — 可进行首次激活",
+        "description": "该序列号属于 Stellar 上已验证的制造商 Merkle 批次，尚未被认领。"
+      },
+      "AuthenticActive": {
+        "badge": "正品 · 已激活",
+        "title": "已注册正品",
+        "description": "已在链上验证，具备完整溯源记录与防篡改保修跟踪。"
+      },
+      "AlreadyClaimedWarning": {
+        "badge": "警告 · 检测到重复认领",
+        "title": "已被认领 — 可能存在克隆标签或二手转售",
+        "description": "该设备的密钥已记录多次激活尝试。如作为全新未拆封商品出售，请谨慎对待。"
+      },
+      "Flagged": {
+        "badge": "警报 · 设备已标记",
+        "title": "已被制造商标记",
+        "description": "品牌方因失窃、窜货或假冒证据标记了此序列号。"
+      },
+      "Recalled": {
+        "badge": "安全警报 · 批次已召回",
+        "title": "产品召回生效中",
+        "description": "制造商已对该生产批次发布链上召回。请勿使用或转售此商品。"
+      },
+      "Retired": {
+        "badge": "已报废 · 保修已换新",
+        "title": "原设备已报废",
+        "description": "该设备在完成授权保修换新后已永久报废。"
+      },
+      "Unknown": {
+        "badge": "未识别的序列号",
+        "title": "未在任何已提交批次中找到",
+        "description": "Stellar 上没有与该二维码匹配的 Merkle 批次承诺，可能为假冒或无效链接。"
+      }
+    }
   },
   "activation": {
     "title": "激活保修",
@@ -28,7 +75,15 @@
     "scratchSecretLabel": "刮刮卡密钥",
     "activateButton": "激活并认领所有权",
     "activating": "正在 Soroban 上激活...",
-    "success": "保修已激活并绑定至您的钱包。"
+    "success": "保修已激活并绑定至您的钱包。",
+    "drawerTitle": "认领并激活保修",
+    "drawerSubtitle": "刮开密封包装内的隐藏涂层密码，即可在 Stellar 上铸造设备记录，零 XLM Gas 费（已代付）。",
+    "openDrawer": "打开激活抽屉",
+    "closeDrawer": "关闭激活抽屉",
+    "ownerWalletLabel": "所有者钱包地址（Passkey C... 或 Stellar G...）",
+    "createPasskey": "+ 创建 Passkey 钱包",
+    "useQuickSigner": "使用快速签名器",
+    "activateProductButton": "激活产品并开启保修"
   },
   "ownership": {
     "portalTitle": "我的正品与保修",
@@ -43,7 +98,10 @@
     "redeemSubtitle": "购买二手商品？输入设备 ID 和卖家的一次性转移码以认领所有权并保留剩余保修。",
     "unitIdLabel": "设备 ID",
     "transferCodeInputLabel": "一次性转移码",
-    "redeemButton": "兑换并转移所有权"
+    "redeemButton": "兑换并转移所有权",
+    "downloadCertificate": "下载保修证书",
+    "fileClaim": "提交保修申请",
+    "serviceCenterPlaceholder": "服务中心 G..."
   },
   "warranty": {
     "claimTitle": "提交保修申请",
@@ -75,7 +133,18 @@
   "recalls": {
     "bannerTitle": "安全召回通知",
     "bannerMessage": "该生产批次已被制造商召回。请停止使用该产品并联系授权服务中心。",
-    "recalledBadge": "已召回"
+    "recalledBadge": "已召回",
+    "urgentRecall": "紧急安全召回",
+    "officialTitle": "官方产品召回通知",
+    "defaultNotice": "请立即停止使用本产品。制造商因确认的安全或质量隐患已在链上召回该生产批次。请勿转移、转售或尝试激活保修。",
+    "reasonCodeLabel": "召回原因代码：",
+    "issuerLabel": "发布方：",
+    "batchIdLabel": "批次 ID：",
+    "serialLabel": "序列号：",
+    "hotlineLabel": "安全热线：",
+    "disabledNotice": "已召回设备的所有保修激活和所有权转移操作均已永久禁用。",
+    "fileReturnButton": "申请召回退货 / 联系支持",
+    "acknowledgeButton": "确认并查看详情"
   },
   "wallet": {
     "modalTitle": "连接 Stellar 钱包",
@@ -108,5 +177,47 @@
     "troubleshootSteps": "请确保此网站已允许弹窗和 WebAuthn 权限，并确认您正在使用 HTTPS 或 localhost。",
     "createButton": "创建 Passkey 钱包",
     "creatingButton": "等待生物识别验证..."
+  },
+  "common": {
+    "close": "关闭",
+    "cancel": "取消",
+    "loading": "加载中...",
+    "submit": "提交",
+    "save": "保存",
+    "serial": "序列号",
+    "unitId": "设备 ID",
+    "brandAddress": "品牌地址",
+    "batchId": "批次 ID",
+    "verifyOnChain": "链上验证"
+  },
+  "brand": {
+    "consoleTitle": "制造商控制台",
+    "consoleSubtitle": "单次 Soroban 写入提交生产批次，导出产线 SVG 二维码与刮刮卡密钥，并管理召回。",
+    "connectFreighter": "连接 Freighter",
+    "useBrandSigner": "使用品牌签名器",
+    "verifiedToml": "stellar.toml 已验证 · {{domain}}",
+    "unverifiedToml": "未验证 · {{domain}}",
+    "commitBatchTitle": "提交新生产批次",
+    "batchCodeLabel": "批次编号",
+    "productModelLabel": "产品型号 / 元数据",
+    "unitsLabel": "数量",
+    "warrantyMonthsLabel": "保修期（月）",
+    "commitBatchButton": "生成 Merkle 根并提交",
+    "registryTitle": "域名与服务中心注册表",
+    "verifyTomlButton": "验证 TOML",
+    "authorizeCenterLabel": "授权服务中心 (G...)",
+    "openPrintPreview": "打开打印预览",
+    "closePreview": "关闭预览"
+  },
+  "service": {
+    "queueTitle": "授权服务中心队列",
+    "queueSubtitle": "在链上验证设备保修资格，并将已签名的诊断报告哈希锚定到 Soroban。",
+    "connectSigner": "连接服务中心签名器",
+    "allBrands": "所有授权品牌",
+    "pendingOnly": "仅显示待处理",
+    "allClaims": "显示全部申请",
+    "emptyQueue": "队列中没有匹配的保修申请。",
+    "inspectResolve": "检查并处理",
+    "downloadReport": "下载诊断报告"
   }
 }

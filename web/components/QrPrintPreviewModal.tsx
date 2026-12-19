@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { QrCodeCard } from "@/components/QrCodeCard";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 
 export interface PrintableTagRow {
   unitId: string;
@@ -38,14 +39,7 @@ export function QrPrintPreviewModal({ items, onClose }: QrPrintPreviewModalProps
   const [fontSize, setFontSize] = useState(10);
   const backdropRef = useRef<HTMLDivElement>(null);
 
-  // Close on Escape
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [onClose]);
+  useFocusTrap(true, backdropRef, onClose);
 
   function handlePrint() {
     window.print();
@@ -84,6 +78,10 @@ export function QrPrintPreviewModal({ items, onClose }: QrPrintPreviewModalProps
       {/* ── Screen overlay ── */}
       <div
         ref={backdropRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="qr-print-preview-title"
         className="print:hidden fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-4 pt-10"
         onClick={(e) => {
           if (e.target === backdropRef.current) onClose();
@@ -92,7 +90,7 @@ export function QrPrintPreviewModal({ items, onClose }: QrPrintPreviewModalProps
         <div className="w-full max-w-5xl rounded-2xl border border-slate-200 bg-white shadow-2xl">
           {/* Header */}
           <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 print:hidden">
-            <h2 className="text-base font-bold text-slate-900">
+            <h2 id="qr-print-preview-title" className="text-base font-bold text-slate-900">
               QR Sticker Sheet Print Preview
             </h2>
             <button
@@ -130,10 +128,14 @@ export function QrPrintPreviewModal({ items, onClose }: QrPrintPreviewModalProps
 
             {/* Label padding */}
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600">
+              <label
+                htmlFor="qr-label-padding"
+                className="block text-xs font-semibold uppercase text-slate-600"
+              >
                 Label Padding ({labelPadding}px)
               </label>
               <input
+                id="qr-label-padding"
                 type="range"
                 min={4}
                 max={24}
@@ -146,10 +148,14 @@ export function QrPrintPreviewModal({ items, onClose }: QrPrintPreviewModalProps
 
             {/* Font size */}
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600">
+              <label
+                htmlFor="qr-font-size"
+                className="block text-xs font-semibold uppercase text-slate-600"
+              >
                 Font Size ({fontSize}pt)
               </label>
               <input
+                id="qr-font-size"
                 type="range"
                 min={8}
                 max={14}

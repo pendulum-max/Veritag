@@ -20,7 +20,54 @@
     "retired": "Einheit Stillgelegt",
     "unknown": "Unbekanntes / Nicht Verifiziertes Produkt",
     "scanQr": "Produkt-QR Scannen",
-    "checkSerial": "Seriennummer Prüfen"
+    "checkSerial": "Seriennummer Prüfen",
+    "heroBadge": "Merkle-Batch-Commits · Soroban-Aktivierung · Passkey-Wallets",
+    "heroTitle": "Wissen, was Sie kaufen. Beweisen, was Ihnen gehört.",
+    "heroSubtitle": "Veritag verankert ganze Produktionschargen in einer einzigen Merkle-Wurzel auf Stellar Soroban, verhindert QR-Klonen und macht Garantien übertragbar.",
+    "demosLabel": "Sofortige Verifizierungs-Demos",
+    "formTitle": "Produkt-Tag Verifizieren",
+    "formSubtitle": "Scannen Sie einen Veritag-QR-Code oder prüfen Sie eine Seriennummer direkt auf Soroban.",
+    "brandAddressLabel": "Stellar-Adresse der Marke",
+    "batchIdLabel": "Batch-ID (32-Byte Hex)",
+    "serialLabel": "Seriennummer der Einheit",
+    "verifyButton": "On-Chain Verifizieren",
+    "status": {
+      "AuthenticInactive": {
+        "badge": "Authentisch · Unbeansprucht",
+        "title": "Echtes Werksgerät — Bereit zur Erstaktivierung",
+        "description": "Diese Seriennummer gehört zu einem verifizierten Hersteller-Merkle-Batch auf Stellar und wurde noch nie beansprucht."
+      },
+      "AuthenticActive": {
+        "badge": "Authentisch · Aktiviert",
+        "title": "Echtes Registriertes Produkt",
+        "description": "On-Chain verifiziert mit aktiver Herkunft und fälschungssicherer Garantieverfolgung."
+      },
+      "AlreadyClaimedWarning": {
+        "badge": "Warnung · Doppelter Anspruch Erkannt",
+        "title": "Bereits Beansprucht — Mögliches Geklontes Etikett",
+        "description": "Mehrere Aktivierungsversuche wurden für das Geheimnis dieser Einheit registriert."
+      },
+      "Flagged": {
+        "badge": "Alarm · Einheit Markiert",
+        "title": "Vom Hersteller Markiert",
+        "description": "Die Marke hat diese Seriennummer wegen Diebstahl, Umleitung oder Fälschungsverdacht markiert."
+      },
+      "Recalled": {
+        "badge": "Sicherheitsalarm · Charge Zurückgerufen",
+        "title": "Produktrückruf Aktiv",
+        "description": "Der Hersteller hat einen On-Chain-Rückruf für diese Charge ausgelöst. Nicht verwenden oder weiterverkaufen."
+      },
+      "Retired": {
+        "badge": "Stillgelegt · Auf Garantie Ersetzt",
+        "title": "Ursprüngliche Einheit Stillgelegt",
+        "description": "Diese Einheit wurde nach einem autorisierten Garantieaustausch dauerhaft stillgelegt."
+      },
+      "Unknown": {
+        "badge": "Unbekannte Seriennummer",
+        "title": "In Keiner Bestätigten Charge Gefunden",
+        "description": "Kein gültiger Merkle-Batch stimmt mit diesem QR-Code auf Stellar überein."
+      }
+    }
   },
   "activation": {
     "title": "Garantie Aktivieren",
@@ -28,7 +75,15 @@
     "scratchSecretLabel": "Rubbel-Geheimnis",
     "activateButton": "Aktivieren & Eigentum Beanspruchen",
     "activating": "Aktiviere auf Soroban...",
-    "success": "Garantie aktiviert und in Ihrer Wallet verankert."
+    "success": "Garantie aktiviert und in Ihrer Wallet verankert.",
+    "drawerTitle": "Garantie Beanspruchen & Aktivieren",
+    "drawerSubtitle": "Legen Sie den versteckten Code in der versiegelten Verpackung frei, um Ihre Einheit ohne XLM-Gebühren auf Stellar zu registrieren.",
+    "openDrawer": "Aktivierungsbereich Öffnen",
+    "closeDrawer": "Aktivierungsbereich schließen",
+    "ownerWalletLabel": "Eigentümer-Wallet-Adresse (Passkey C... oder Stellar G...)",
+    "createPasskey": "+ Passkey-Wallet Erstellen",
+    "useQuickSigner": "Schnell-Signierer Nutzen",
+    "activateProductButton": "Produkt Aktivieren & Garantie Starten"
   },
   "ownership": {
     "portalTitle": "Meine Authentischen Produkte & Garantien",
@@ -43,7 +98,10 @@
     "redeemSubtitle": "Kaufen Sie einen gebrauchten Artikel? Geben Sie die Unit-ID und den Einmalcode des Verkäufers ein.",
     "unitIdLabel": "Unit-ID",
     "transferCodeInputLabel": "Einmaliger Transfercode",
-    "redeemButton": "Einlösen & Eigentum Übertragen"
+    "redeemButton": "Einlösen & Eigentum Übertragen",
+    "downloadCertificate": "Garantiezertifikat Herunterladen",
+    "fileClaim": "Garantiefall Melden",
+    "serviceCenterPlaceholder": "Servicecenter G..."
   },
   "warranty": {
     "claimTitle": "Garantieantrag Einreichen",
@@ -75,7 +133,18 @@
   "recalls": {
     "bannerTitle": "Sicherheitsrückruf-Hinweis",
     "bannerMessage": "Diese Produktionscharge wurde vom Hersteller zurückgerufen. Bitte verwenden Sie das Produkt nicht mehr und kontaktieren Sie ein Servicecenter.",
-    "recalledBadge": "Zurückgerufen"
+    "recalledBadge": "Zurückgerufen",
+    "urgentRecall": "Dringender Sicherheitsrückruf",
+    "officialTitle": "Offizieller Produktrückruf-Hinweis",
+    "defaultNotice": "Stellen Sie die Nutzung dieses Produkts sofort ein. Diese Charge wurde vom Hersteller wegen eines bestätigten Sicherheitsrisikos zurückgerufen.",
+    "reasonCodeLabel": "Rückruf-Code:",
+    "issuerLabel": "Aussteller:",
+    "batchIdLabel": "Batch-ID:",
+    "serialLabel": "Seriennummer:",
+    "hotlineLabel": "Sicherheits-Hotline:",
+    "disabledNotice": "Alle Garantieaktivierungen und Eigentumsübertragungen sind dauerhaft deaktiviert.",
+    "fileReturnButton": "Rückgabe Einreichen / Support Kontaktieren",
+    "acknowledgeButton": "Bestätigen & Details Anzeigen"
   },
   "wallet": {
     "modalTitle": "Stellar Wallet Verbinden",
@@ -108,5 +177,47 @@
     "troubleshootSteps": "Stellen Sie sicher, dass Popups und WebAuthn für diese Seite aktiviert sind und Sie HTTPS oder localhost verwenden.",
     "createButton": "Passkey-Wallet Erstellen",
     "creatingButton": "Warte auf biometrische Bestätigung..."
+  },
+  "common": {
+    "close": "Schließen",
+    "cancel": "Abbrechen",
+    "loading": "Laden...",
+    "submit": "Absenden",
+    "save": "Speichern",
+    "serial": "Seriennummer",
+    "unitId": "Unit-ID",
+    "brandAddress": "Markenadresse",
+    "batchId": "Batch-ID",
+    "verifyOnChain": "On-Chain Verifizieren"
+  },
+  "brand": {
+    "consoleTitle": "Hersteller-Markenkonsole",
+    "consoleSubtitle": "Produktionschargen auf Soroban bestätigen, SVG-QR-Etiketten exportieren und Rückrufe verwalten.",
+    "connectFreighter": "Freighter Verbinden",
+    "useBrandSigner": "Marken-Signierer Nutzen",
+    "verifiedToml": "stellar.toml Verifiziert · {{domain}}",
+    "unverifiedToml": "Nicht Verifiziert · {{domain}}",
+    "commitBatchTitle": "Neue Produktionscharge Bestätigen",
+    "batchCodeLabel": "Chargen-Code",
+    "productModelLabel": "Produktmodell / Metadaten",
+    "unitsLabel": "Einheiten",
+    "warrantyMonthsLabel": "Garantie (Monate)",
+    "commitBatchButton": "Merkle-Root Erstellen & Bestätigen",
+    "registryTitle": "Domain- & Servicecenter-Register",
+    "verifyTomlButton": "TOML Prüfen",
+    "authorizeCenterLabel": "Servicecenter Autorisieren (G...)",
+    "openPrintPreview": "Druckvorschau Öffnen",
+    "closePreview": "Vorschau Schließen"
+  },
+  "service": {
+    "queueTitle": "Warteschlange Autorisiertes Servicecenter",
+    "queueSubtitle": "Garantieberechtigung On-Chain prüfen und signierte Diagnoseberichte auf Soroban verankern.",
+    "connectSigner": "Servicecenter-Signierer Verbinden",
+    "allBrands": "Alle Autorisierten Marken",
+    "pendingOnly": "Nur Offene Warteschlange",
+    "allClaims": "Alle Anträge Anzeigen",
+    "emptyQueue": "Keine passenden Garantieanträge in der Warteschlange.",
+    "inspectResolve": "Prüfen & Abschließen",
+    "downloadReport": "Diagnosebericht Herunterladen"
   }
 }

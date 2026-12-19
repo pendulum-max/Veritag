@@ -8,6 +8,13 @@ global:
   imageRegistry: ""
   imagePullSecrets: []
 
+# ServiceAccount
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+  annotations: {}
+  name: ""
+
 # Backend service
 backend:
   replicaCount: 2
@@ -25,6 +32,20 @@ backend:
     limits:
       cpu: 500m
       memory: 512Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
   autoscaling:
     enabled: false
     minReplicas: 2
@@ -65,6 +86,20 @@ indexer:
     limits:
       cpu: 250m
       memory: 256Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
   env:
     INDEXER_POLL_INTERVAL_MS: "5000"
     INDEXER_CONFIRMATION_LEDGERS: "2"
@@ -91,6 +126,20 @@ web:
     limits:
       cpu: 500m
       memory: 512Mi
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop:
+        - ALL
   autoscaling:
     enabled: false
     minReplicas: 2

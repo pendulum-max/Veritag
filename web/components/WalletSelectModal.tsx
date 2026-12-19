@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { detectInstalledWallets, type InstalledWalletsStatus } from "@/lib/stellar";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 import { useWallet, type DemoRole, type WalletType } from "@/lib/wallet-context";
 
 interface WalletSelectModalProps {
@@ -35,12 +36,20 @@ export function WalletSelectModal({
 }: WalletSelectModalProps) {
   const { t } = useI18n();
   const { connecting, error, activeConnector, connectWallet, clearError } = useWallet();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [installed, setInstalled] = useState<InstalledWalletsStatus>({
     freighter: false,
     xbull: false,
     albedo: true,
     passkey: true,
   });
+
+  function handleClose() {
+    clearError();
+    onClose();
+  }
+
+  useFocusTrap(open, dialogRef, handleClose);
 
   useEffect(() => {
     if (open) {
@@ -65,6 +74,11 @@ export function WalletSelectModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) handleClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"

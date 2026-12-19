@@ -5,9 +5,10 @@ metadata:
   name: {{ include "veritag.fullname" . }}
   labels:
     {{- include "veritag.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
+  {{- $annotations := merge (dict) .Values.ingress.annotations .Values.commonAnnotations }}
+  {{- if $annotations }}
   annotations:
-    {{- toYaml . | nindent 4 }}
+    {{- toYaml $annotations | nindent 4 }}
   {{- end }}
 spec:
   {{- if .Values.ingress.className }}

@@ -20,7 +20,54 @@
     "retired": "Unité Retirée",
     "unknown": "Produit Inconnu / Non Vérifié",
     "scanQr": "Scanner le QR Produit",
-    "checkSerial": "Vérifier le Numéro de Série"
+    "checkSerial": "Vérifier le Numéro de Série",
+    "heroBadge": "Lots Merkle · Activation Soroban · Portefeuilles Passkey",
+    "heroTitle": "Sachez ce que vous achetez. Prouvez ce que vous possédez.",
+    "heroSubtitle": "Veritag ancre des lots de production complets sur Stellar Soroban dans une racine Merkle unique, déjoue le clonage QR et rend les garanties transférables.",
+    "demosLabel": "Démos de Vérification Instantanée",
+    "formTitle": "Vérifier une Étiquette Produit",
+    "formSubtitle": "Scannez un code QR Veritag ou inspectez un numéro de série directement sur Soroban.",
+    "brandAddressLabel": "Adresse Stellar de la Marque",
+    "batchIdLabel": "ID de Lot (Hex 32 octets)",
+    "serialLabel": "Numéro de Série de l'Unité",
+    "verifyButton": "Vérifier sur la Blockchain",
+    "status": {
+      "AuthenticInactive": {
+        "badge": "Authentique · Non Réclamé",
+        "title": "Unité d'Usine Authentique — Prête pour Activation",
+        "description": "Ce numéro de série appartient à un lot Merkle vérifié sur Stellar et n'a jamais été réclamé."
+      },
+      "AuthenticActive": {
+        "badge": "Authentique · Activé",
+        "title": "Produit Authentique Enregistré",
+        "description": "Vérifié sur la blockchain avec provenance active et suivi de garantie infalsifiable."
+      },
+      "AlreadyClaimedWarning": {
+        "badge": "Avertissement · Double Réclamation",
+        "title": "Déjà Réclamé — Étiquette Clonée ou Revente Possible",
+        "description": "Plusieurs tentatives d'activation ont été enregistrées pour le secret de cette unité."
+      },
+      "Flagged": {
+        "badge": "Alerte · Unité Signalée",
+        "title": "Signalé par le Fabricant",
+        "description": "La marque a signalé ce numéro de série pour vol, détournement ou preuve de contrefaçon."
+      },
+      "Recalled": {
+        "badge": "Alerte Sécurité · Lot Rappelé",
+        "title": "Rappel de Produit Actif",
+        "description": "Le fabricant a émis un rappel sur la blockchain pour ce lot. Ne pas utiliser ni revendre."
+      },
+      "Retired": {
+        "badge": "Retiré · Remplacé sous Garantie",
+        "title": "Unité d'Origine Retirée",
+        "description": "Cette unité a été définitivement retirée suite à un remplacement sous garantie."
+      },
+      "Unknown": {
+        "badge": "Numéro de Série Inconnu",
+        "title": "Introuvable dans Aucun Lot Confirmé",
+        "description": "Aucun engagement Merkle valide ne correspond à ce code QR sur Stellar."
+      }
+    }
   },
   "activation": {
     "title": "Activer la Garantie",
@@ -28,7 +75,15 @@
     "scratchSecretLabel": "Secret à Gratter",
     "activateButton": "Activer et Revendiquer la Propriété",
     "activating": "Activation sur Soroban...",
-    "success": "Garantie activée et ancrée à votre portefeuille."
+    "success": "Garantie activée et ancrée à votre portefeuille.",
+    "drawerTitle": "Réclamer & Activer la Garantie",
+    "drawerSubtitle": "Révélez le code caché dans l'emballage scellé pour enregistrer votre unité sur Stellar sans frais XLM.",
+    "openDrawer": "Ouvrir le Panneau d'Activation",
+    "closeDrawer": "Fermer le panneau d'activation",
+    "ownerWalletLabel": "Adresse du Portefeuille (Passkey C... ou Stellar G...)",
+    "createPasskey": "+ Créer un Portefeuille Passkey",
+    "useQuickSigner": "Utiliser Signataire Rapide",
+    "activateProductButton": "Activer le Produit & Démarrer la Garantie"
   },
   "ownership": {
     "portalTitle": "Mes Produits Authentiques & Garanties",
@@ -43,7 +98,10 @@
     "redeemSubtitle": "Vous achetez un article d'occasion ? Saisissez l'ID de l'unité et le code unique du vendeur pour transférer la propriété.",
     "unitIdLabel": "ID de l'Unité",
     "transferCodeInputLabel": "Code de Transfert Unique",
-    "redeemButton": "Valider et Transférer la Propriété"
+    "redeemButton": "Valider et Transférer la Propriété",
+    "downloadCertificate": "Télécharger le Certificat de Garantie",
+    "fileClaim": "Déposer une Réclamation",
+    "serviceCenterPlaceholder": "Centre de Service G..."
   },
   "warranty": {
     "claimTitle": "Soumettre une Réclamation de Garantie",
@@ -75,7 +133,18 @@
   "recalls": {
     "bannerTitle": "Avis de Rappel de Sécurité",
     "bannerMessage": "Ce lot de production a été rappelé par le fabricant. Veuillez cesser d'utiliser le produit et contacter un centre agréé.",
-    "recalledBadge": "Rappelé"
+    "recalledBadge": "Rappelé",
+    "urgentRecall": "Rappel de Sécurité Urgent",
+    "officialTitle": "Avis Officiel de Rappel Produit",
+    "defaultNotice": "Cessez immédiatement d'utiliser ce produit. Ce lot a été rappelé sur la blockchain par le fabricant en raison d'un risque vérifié.",
+    "reasonCodeLabel": "Code Motif :",
+    "issuerLabel": "Émetteur :",
+    "batchIdLabel": "ID de Lot :",
+    "serialLabel": "Série :",
+    "hotlineLabel": "Ligne Sécurité :",
+    "disabledNotice": "Toutes les actions d'activation et de transfert sont définitivement désactivées.",
+    "fileReturnButton": "Déposer un Retour / Contacter le Support",
+    "acknowledgeButton": "Confirmer & Voir les Détails"
   },
   "wallet": {
     "modalTitle": "Connecter un Portefeuille Stellar",
@@ -108,5 +177,47 @@
     "troubleshootSteps": "Assurez-vous que les fenêtres contextuelles et WebAuthn sont autorisés pour ce site et que vous utilisez HTTPS ou localhost.",
     "createButton": "Créer le Portefeuille Passkey",
     "creatingButton": "En attente de la biométrie..."
+  },
+  "common": {
+    "close": "Fermer",
+    "cancel": "Annuler",
+    "loading": "Chargement...",
+    "submit": "Soumettre",
+    "save": "Enregistrer",
+    "serial": "Série",
+    "unitId": "ID de l'Unité",
+    "brandAddress": "Adresse de la Marque",
+    "batchId": "ID de Lot",
+    "verifyOnChain": "Vérifier sur la Blockchain"
+  },
+  "brand": {
+    "consoleTitle": "Console Marque Fabricant",
+    "consoleSubtitle": "Enregistrez des lots sur Soroban, exportez des étiquettes QR SVG et gérez les rappels.",
+    "connectFreighter": "Connecter Freighter",
+    "useBrandSigner": "Utiliser Signataire Marque",
+    "verifiedToml": "stellar.toml Vérifié · {{domain}}",
+    "unverifiedToml": "Non Vérifié · {{domain}}",
+    "commitBatchTitle": "Enregistrer un Nouveau Lot",
+    "batchCodeLabel": "Code du Lot",
+    "productModelLabel": "Modèle / Métadonnées Produit",
+    "unitsLabel": "Unités",
+    "warrantyMonthsLabel": "Garantie (Mois)",
+    "commitBatchButton": "Générer Racine Merkle & Valider",
+    "registryTitle": "Registre Domaine & Centres de Service",
+    "verifyTomlButton": "Vérifier TOML",
+    "authorizeCenterLabel": "Autoriser Centre de Service (G...)",
+    "openPrintPreview": "Aperçu avant Impression",
+    "closePreview": "Fermer l'Aperçu"
+  },
+  "service": {
+    "queueTitle": "File du Centre de Service Agréé",
+    "queueSubtitle": "Validez l'éligibilité de garantie sur la blockchain et ancrez les rapports de diagnostic sur Soroban.",
+    "connectSigner": "Connecter Signataire Service",
+    "allBrands": "Toutes les Marques Agréées",
+    "pendingOnly": "File en Attente Uniquement",
+    "allClaims": "Toutes les Réclamations",
+    "emptyQueue": "Aucune réclamation correspondante dans la file.",
+    "inspectResolve": "Inspecter & Résoudre",
+    "downloadReport": "Télécharger le Rapport de Diagnostic"
   }
 }

@@ -6,6 +6,7 @@ import { MetricCardSkeleton } from "@/components/MetricCardSkeleton";
 import { QrCodeCard } from "@/components/QrCodeCard";
 import { QrPrintPreviewModal, type PrintableTagRow } from "@/components/QrPrintPreviewModal";
 import { TableSkeleton } from "@/components/TableSkeleton";
+import { useI18n } from "@/lib/i18n";
 import { PUBLIC_CONFIG } from "@/lib/stellar";
 import { useWallet } from "@/lib/wallet-context";
 
@@ -20,6 +21,7 @@ interface BrandBatchSummary {
 }
 
 export default function BrandDashboardPage() {
+  const { t } = useI18n();
   const { session, connectRoleKeypair, connectFreighter, signContractAction } = useWallet();
   const [domain, setDomain] = useState("chronos-watches.swiss");
   const [domainVerified, setDomainVerified] = useState(true);
@@ -393,11 +395,8 @@ export default function BrandDashboardPage() {
     <div className="mx-auto max-w-6xl px-4 py-10 space-y-8 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Manufacturer Brand Console</h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Commit production batches in a single Soroban write, export print-line SVG QR &amp;
-            scratch-off secrets, and manage recalls.
-          </p>
+          <h1 className="text-2xl font-bold text-slate-900">{t("brand.consoleTitle")}</h1>
+          <p className="text-sm text-slate-600">{t("brand.consoleSubtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {!session && (
@@ -407,19 +406,21 @@ export default function BrandDashboardPage() {
                 onClick={() => void connectFreighter()}
                 className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
               >
-                Connect Freighter
+                {t("brand.connectFreighter")}
               </button>
               <button
                 type="button"
                 onClick={() => void connectRoleKeypair("brand")}
                 className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
               >
-                Use Brand Signer
+                {t("brand.useBrandSigner")}
               </button>
             </>
           )}
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-            {domainVerified ? `stellar.toml Verified · ${domain}` : `Unverified · ${domain}`}
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800">
+            {domainVerified
+              ? t("brand.verifiedToml", { domain })
+              : t("brand.unverifiedToml", { domain })}
           </div>
         </div>
       </div>
@@ -442,14 +443,14 @@ export default function BrandDashboardPage() {
                 onClick={() => setPrintPreviewOpen(true)}
                 className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
               >
-                Open Print Preview
+                {t("brand.openPrintPreview")}
               </button>
               <button
                 type="button"
                 onClick={() => setExportedLabels([])}
                 className="text-xs font-semibold text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100"
               >
-                Close Preview
+                {t("brand.closePreview")}
               </button>
             </div>
           </div>
@@ -507,10 +508,10 @@ export default function BrandDashboardPage() {
               onSubmit={handleCommitBatch}
               className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900"
             >
-              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Commit New Production Batch</h2>
+              <h2 className="text-base font-bold text-slate-900">{t("brand.commitBatchTitle")}</h2>
               <div>
-                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
-                  Batch Lot Code
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  {t("brand.batchCodeLabel")}
                 </label>
                 <input
                   type="text"
@@ -521,8 +522,8 @@ export default function BrandDashboardPage() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
-                  Product Model / Metadata
+                <label className="block text-xs font-semibold uppercase text-slate-600">
+                  {t("brand.productModelLabel")}
                 </label>
                 <input
                   type="text"
@@ -534,7 +535,9 @@ export default function BrandDashboardPage() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">Units</label>
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    {t("brand.unitsLabel")}
+                  </label>
                   <input
                     type="number"
                     min={1}
@@ -545,8 +548,8 @@ export default function BrandDashboardPage() {
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
-                    Warranty (Mo)
+                  <label className="block text-xs font-semibold uppercase text-slate-600">
+                    {t("brand.warrantyMonthsLabel")}
                   </label>
                   <input
                     type="number"
@@ -562,17 +565,15 @@ export default function BrandDashboardPage() {
                 type="submit"
                 className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
               >
-                Generate Merkle Root &amp; Commit
+                {t("brand.commitBatchButton")}
               </button>
             </form>
           ) : (
             <BatchUploadWizard onCommit={handleCsvWizardCommit} />
           )}
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
-            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
-              Domain &amp; Service Center Registry
-            </h2>
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
+            <h2 className="text-base font-bold text-slate-900">{t("brand.registryTitle")}</h2>
             <div className="flex gap-2">
               <input
                 type="text"
@@ -586,13 +587,13 @@ export default function BrandDashboardPage() {
                 onClick={() => void handleRegisterAndVerifyDomain()}
                 className="shrink-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
               >
-                Verify TOML
+                {t("brand.verifyTomlButton")}
               </button>
             </div>
 
             <form onSubmit={handleAuthorizeServiceCenter} className="space-y-2">
-              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
-                Authorize Service Center (G...)
+              <label className="block text-xs font-semibold uppercase text-slate-600">
+                {t("brand.authorizeCenterLabel")}
               </label>
               <div className="flex gap-2">
                 <input

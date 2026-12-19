@@ -18,7 +18,7 @@ test.describe("QR scan-to-activation end-to-end flow", () => {
       }
     });
 
-    await page.route("**/v1/passkey/register", async (route) => {
+    await page.route("**/v1/wallets/passkey", async (route) => {
       await route.fulfill({
         status: 200,
         contentType: "application/json",

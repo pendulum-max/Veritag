@@ -1,6 +1,7 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 
 export type ClaimOutcome =
   | "Approved"
@@ -95,10 +96,13 @@ export function ClaimResolutionModal({
   onClose,
   onResolve,
 }: ClaimResolutionModalProps) {
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [outcome, setOutcome] = useState<ClaimOutcome>("Approved");
   const [technicianNotes, setTechnicianNotes] = useState("");
   const [replacementSerialsInput, setReplacementSerialsInput] = useState("");
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  useFocusTrap(true, dialogRef, onClose);
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -118,6 +122,11 @@ export function ClaimResolutionModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-labelledby="claim-resolution-title"

@@ -29,6 +29,9 @@ helm.sh/chart: {{ include "veritag.name" . }}-{{ .Chart.Version | replace "+" "_
 {{ include "veritag.selectorLabels" . }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- with .Values.commonLabels }}
+{{ toYaml . }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -37,6 +40,17 @@ Selector labels
 {{- define "veritag.selectorLabels" -}}
 app.kubernetes.io/name: {{ include "veritag.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/*
+Create the name of the service account to use
+*/}}
+{{- define "veritag.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create }}
+{{- default (include "veritag.fullname" .) .Values.serviceAccount.name }}
+{{- else }}
+{{- default "default" .Values.serviceAccount.name }}
+{{- end }}
 {{- end }}
 
 {{/*

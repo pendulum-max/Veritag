@@ -20,7 +20,54 @@
     "retired": "Unidad Retirada",
     "unknown": "Producto Desconocido / No Verificado",
     "scanQr": "Escanear QR del Producto",
-    "checkSerial": "Verificar Serie"
+    "checkSerial": "Verificar Serie",
+    "heroBadge": "Lotes Merkle · Activación Soroban · Billeteras Passkey",
+    "heroTitle": "Sepa lo que compra. Demuestre lo que posee.",
+    "heroSubtitle": "Veritag ancla lotes completos en Stellar Soroban en una sola raíz Merkle, evita la clonación de QR con códigos ocultos y convierte las garantías en registros transferibles.",
+    "demosLabel": "Demos de Verificación Instantánea",
+    "formTitle": "Verificar una Etiqueta de Producto",
+    "formSubtitle": "Escanee un código QR Veritag o inspeccione cualquier número de serie directamente en Soroban.",
+    "brandAddressLabel": "Dirección Stellar de la Marca",
+    "batchIdLabel": "ID de Lote (Hex 32 bytes)",
+    "serialLabel": "Número de Serie de Unidad",
+    "verifyButton": "Verificar en Cadena",
+    "status": {
+      "AuthenticInactive": {
+        "badge": "Auténtico · Sin Reclamar",
+        "title": "Unidad Original de Fábrica — Lista para Activar",
+        "description": "Este número de serie pertenece a un lote Merkle verificado en Stellar y nunca ha sido reclamado."
+      },
+      "AuthenticActive": {
+        "badge": "Auténtico · Activado",
+        "title": "Producto Original Registrado",
+        "description": "Verificado en cadena con procedencia activa y seguimiento de garantía a prueba de manipulaciones."
+      },
+      "AlreadyClaimedWarning": {
+        "badge": "Advertencia · Reclamo Duplicado",
+        "title": "Ya Reclamado — Posible Etiqueta Clonada o Reventa",
+        "description": "Se registraron múltiples intentos de activación contra el secreto de esta unidad."
+      },
+      "Flagged": {
+        "badge": "Alerta · Unidad Marcada",
+        "title": "Marcado por el Fabricante",
+        "description": "La marca ha marcado este número de serie por robo, desvío o evidencia de falsificación."
+      },
+      "Recalled": {
+        "badge": "Alerta de Seguridad · Lote Retirado",
+        "title": "Retiro de Producto Activo",
+        "description": "El fabricante ha emitido un retiro en cadena para este lote. No use ni revenda este artículo."
+      },
+      "Retired": {
+        "badge": "Retirado · Reemplazado bajo Garantía",
+        "title": "Unidad Original Retirada",
+        "description": "Esta unidad fue retirada permanentemente tras un reemplazo autorizado de garantía."
+      },
+      "Unknown": {
+        "badge": "Serie No Reconocida",
+        "title": "No Encontrado en Ningún Lote Confirmado",
+        "description": "Ningún compromiso Merkle válido coincide con este código QR en Stellar."
+      }
+    }
   },
   "activation": {
     "title": "Activar Garantía",
@@ -28,7 +75,15 @@
     "scratchSecretLabel": "Secreto Raspable",
     "activateButton": "Activar y Reclamar Propiedad",
     "activating": "Activando en Soroban...",
-    "success": "Garantía activada y anclada a su billetera."
+    "success": "Garantía activada y anclada a su billetera.",
+    "drawerTitle": "Reclamar y Activar Garantía",
+    "drawerSubtitle": "Revele el código oculto dentro del empaque sellado para acuñar su unidad en Stellar sin tarifas de gas XLM.",
+    "openDrawer": "Abrir Panel de Activación",
+    "closeDrawer": "Cerrar panel de activación",
+    "ownerWalletLabel": "Dirección de Billetera del Propietario (Passkey C... o Stellar G...)",
+    "createPasskey": "+ Crear Billetera Passkey",
+    "useQuickSigner": "Usar Firmante Rápido",
+    "activateProductButton": "Activar Producto e Iniciar Garantía"
   },
   "ownership": {
     "portalTitle": "Mis Productos Auténticos y Garantías",
@@ -43,7 +98,10 @@
     "redeemSubtitle": "¿Comprando un artículo de segunda mano? Ingrese el ID de la unidad y el código único del vendedor para reclamar la propiedad.",
     "unitIdLabel": "ID de Unidad",
     "transferCodeInputLabel": "Código de Transferencia Único",
-    "redeemButton": "Canjear y Transferir Propiedad"
+    "redeemButton": "Canjear y Transferir Propiedad",
+    "downloadCertificate": "Descargar Certificado de Garantía",
+    "fileClaim": "Presentar Reclamo",
+    "serviceCenterPlaceholder": "Centro de Servicio G..."
   },
   "warranty": {
     "claimTitle": "Enviar Reclamo de Garantía",
@@ -75,7 +133,18 @@
   "recalls": {
     "bannerTitle": "Aviso de Retiro por Seguridad",
     "bannerMessage": "Este lote de producción ha sido retirado por el fabricante. Deje de usar el producto y contacte a un centro de servicio autorizado.",
-    "recalledBadge": "Retirado"
+    "recalledBadge": "Retirado",
+    "urgentRecall": "Retiro Urgente de Seguridad",
+    "officialTitle": "Aviso Oficial de Retiro de Producto",
+    "defaultNotice": "Deje de usar este producto de inmediato. Este lote ha sido retirado en cadena por el fabricante debido a un riesgo de seguridad o calidad verificado.",
+    "reasonCodeLabel": "Código de Motivo:",
+    "issuerLabel": "Emisor:",
+    "batchIdLabel": "ID de Lote:",
+    "serialLabel": "Serie:",
+    "hotlineLabel": "Línea de Seguridad:",
+    "disabledNotice": "Todas las acciones de activación y transferencia están deshabilitadas permanentemente.",
+    "fileReturnButton": "Solicitar Devolución / Contactar Soporte",
+    "acknowledgeButton": "Confirmar y Ver Detalles"
   },
   "wallet": {
     "modalTitle": "Conectar Billetera Stellar",
@@ -108,5 +177,47 @@
     "troubleshootSteps": "Asegúrese de que las ventanas emergentes y WebAuthn estén habilitados para este sitio y verifique que usa HTTPS o localhost.",
     "createButton": "Crear Billetera Passkey",
     "creatingButton": "Esperando Solicitud Biométrica..."
+  },
+  "common": {
+    "close": "Cerrar",
+    "cancel": "Cancelar",
+    "loading": "Cargando...",
+    "submit": "Enviar",
+    "save": "Guardar",
+    "serial": "Serie",
+    "unitId": "ID de Unidad",
+    "brandAddress": "Dirección de Marca",
+    "batchId": "ID de Lote",
+    "verifyOnChain": "Verificar en Cadena"
+  },
+  "brand": {
+    "consoleTitle": "Consola de Marca del Fabricante",
+    "consoleSubtitle": "Confirme lotes de producción en Soroban, exporte etiquetas QR SVG y gestione retiros.",
+    "connectFreighter": "Conectar Freighter",
+    "useBrandSigner": "Usar Firmante de Marca",
+    "verifiedToml": "stellar.toml Verificado · {{domain}}",
+    "unverifiedToml": "No Verificado · {{domain}}",
+    "commitBatchTitle": "Confirmar Nuevo Lote de Producción",
+    "batchCodeLabel": "Código de Lote",
+    "productModelLabel": "Modelo / Metadatos del Producto",
+    "unitsLabel": "Unidades",
+    "warrantyMonthsLabel": "Garantía (Meses)",
+    "commitBatchButton": "Generar Raíz Merkle y Confirmar",
+    "registryTitle": "Registro de Dominio y Centros de Servicio",
+    "verifyTomlButton": "Verificar TOML",
+    "authorizeCenterLabel": "Autorizar Centro de Servicio (G...)",
+    "openPrintPreview": "Abrir Vista de Impresión",
+    "closePreview": "Cerrar Vista Previa"
+  },
+  "service": {
+    "queueTitle": "Cola del Centro de Servicio Autorizado",
+    "queueSubtitle": "Valide la elegibilidad de garantía en cadena y ancle reportes de diagnóstico en Soroban.",
+    "connectSigner": "Conectar Firmante de Servicio",
+    "allBrands": "Todas las Marcas Autorizadas",
+    "pendingOnly": "Solo Cola Pendiente",
+    "allClaims": "Mostrando Todos los Reclamos",
+    "emptyQueue": "No hay reclamos de garantía coincidentes en la cola.",
+    "inspectResolve": "Inspeccionar y Resolver",
+    "downloadReport": "Descargar Reporte de Diagnóstico"
   }
 }

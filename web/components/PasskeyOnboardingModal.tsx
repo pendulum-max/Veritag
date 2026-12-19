@@ -1,8 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { checkPlatformAuthenticatorSupport, type PasskeySupportStatus } from "@/lib/passkey";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 import { useWallet } from "@/lib/wallet-context";
 
 interface PasskeyOnboardingModalProps {
@@ -18,9 +19,12 @@ export function PasskeyOnboardingModal({
 }: PasskeyOnboardingModalProps) {
   const { t } = useI18n();
   const { connectPasskey, connecting, error } = useWallet();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const [support, setSupport] = useState<PasskeySupportStatus | null>(null);
   const [walletLabel, setWalletLabel] = useState("Veritag Owner Passkey");
   const [localError, setLocalError] = useState<string | null>(null);
+
+  useFocusTrap(open, dialogRef, onClose);
 
   useEffect(() => {
     if (!open) return;
@@ -49,6 +53,11 @@ export function PasskeyOnboardingModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
@@ -135,10 +144,14 @@ export function PasskeyOnboardingModal({
         </div>
 
         <div>
-          <label className="block text-xs font-semibold uppercase text-slate-600">
+          <label
+            htmlFor="passkey-wallet-label"
+            className="block text-xs font-semibold uppercase text-slate-600"
+          >
             Wallet Label
           </label>
           <input
+            id="passkey-wallet-label"
             type="text"
             value={walletLabel}
             onChange={(e) => setWalletLabel(e.target.value)}

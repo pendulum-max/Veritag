@@ -1,6 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useI18n } from "@/lib/i18n";
+import { useFocusTrap } from "@/lib/use-focus-trap";
 
 export type RecallSeverity = "Class I" | "Class II" | "Class III";
 
@@ -56,12 +58,16 @@ export function RecallAlertModal({
   serial,
   reasonCode = "BATCH-RECALL-001",
   severity = "Class I",
-  officialNotice = "Stop using this product immediately. This production batch has been recalled on-chain by the manufacturer due to a verified safety or quality hazard. Do not transfer, resell, or attempt warranty activation.",
+  officialNotice,
   supportHref = "#recall-support",
   hotline = "+1-800-555-0199",
   onFileReturn,
 }: RecallAlertModalProps) {
+  const { t } = useI18n();
   const [acknowledged, setAcknowledged] = useState(false);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+
+  useFocusTrap(!acknowledged, dialogRef, () => setAcknowledged(true));
 
   useEffect(() => {
     playRecallWarningTone();
@@ -73,6 +79,8 @@ export function RecallAlertModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="recall-modal-title"
@@ -82,7 +90,7 @@ export function RecallAlertModal({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="inline-flex items-center gap-2 rounded-full bg-red-100 px-3 py-1 text-xs font-bold uppercase tracking-wider text-red-800">
             <span className="h-2.5 w-2.5 rounded-full bg-red-600 animate-ping" />
-            Urgent Safety Recall
+            {t("recalls.urgentRecall")}
           </span>
           <span
             className={`rounded-full border px-3 py-1 text-xs font-bold uppercase tracking-wider ${SEVERITY_BADGE_CLASSES[severity]}`}
@@ -95,42 +103,41 @@ export function RecallAlertModal({
           id="recall-modal-title"
           className="mt-4 text-xl font-bold tracking-tight text-red-950 sm:text-2xl"
         >
-          Official Product Recall Notice
+          {t("recalls.officialTitle")}
         </h2>
 
         <div className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-950 space-y-1">
           <div>
-            <span className="font-semibold">Recall Reason Code:</span>{" "}
+            <span className="font-semibold">{t("recalls.reasonCodeLabel")}</span>{" "}
             <span className="font-mono font-bold">{reasonCode}</span>
           </div>
           {brandDomain && (
             <div>
-              <span className="font-semibold">Issuer:</span> {brandDomain}
+              <span className="font-semibold">{t("recalls.issuerLabel")}</span> {brandDomain}
             </div>
           )}
           {batchId && (
             <div className="truncate">
-              <span className="font-semibold">Batch ID:</span>{" "}
+              <span className="font-semibold">{t("recalls.batchIdLabel")}</span>{" "}
               <span className="font-mono">{batchId}</span>
             </div>
           )}
           {serial && (
             <div>
-              <span className="font-semibold">Serial:</span>{" "}
+              <span className="font-semibold">{t("recalls.serialLabel")}</span>{" "}
               <span className="font-mono">{serial}</span>
             </div>
           )}
         </div>
 
-        <p className="mt-4 text-sm leading-relaxed text-slate-700">{officialNotice}</p>
+        <p className="mt-4 text-sm leading-relaxed text-slate-700">
+          {officialNotice ?? t("recalls.defaultNotice")}
+        </p>
 
         <div className="mt-4 rounded-xl bg-slate-100 p-3 text-xs text-slate-700">
-          <span className="font-semibold text-slate-900">Safety Hotline:</span>{" "}
+          <span className="font-semibold text-slate-900">{t("recalls.hotlineLabel")}</span>{" "}
           <span className="font-mono font-semibold">{hotline}</span>
-          <p className="mt-1">
-            All warranty activation and ownership transfer actions are permanently disabled for
-            recalled units.
-          </p>
+          <p className="mt-1">{t("recalls.disabledNotice")}</p>
         </div>
 
         <div className="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -140,14 +147,14 @@ export function RecallAlertModal({
               onClick={onFileReturn}
               className="inline-flex w-full items-center justify-center rounded-xl bg-red-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-red-700 sm:w-auto"
             >
-              File Recall Return / Contact Support
+              {t("recalls.fileReturnButton")}
             </button>
           ) : (
             <a
               href={supportHref}
               className="inline-flex w-full items-center justify-center rounded-xl bg-red-600 px-4 py-3 text-sm font-bold text-white shadow-sm transition hover:bg-red-700 sm:w-auto"
             >
-              File Recall Return / Contact Support
+              {t("recalls.fileReturnButton")}
             </a>
           )}
           <button
@@ -155,7 +162,7 @@ export function RecallAlertModal({
             onClick={() => setAcknowledged(true)}
             className="rounded-xl border border-slate-300 px-4 py-3 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
           >
-            Acknowledge &amp; View Details
+            {t("recalls.acknowledgeButton")}
           </button>
         </div>
       </div>

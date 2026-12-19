@@ -8,6 +8,7 @@ import {
   playScanSuccessFeedback,
   toggleScanMuted,
 } from "@/lib/feedback";
+import { enqueueOfflineScan } from "@/lib/offline-queue";
 
 /** Filters a list of media devices to only video input (camera) devices. */
 export function filterVideoInputDevices(devices: MediaDeviceInfo[]): MediaDeviceInfo[] {
@@ -19,6 +20,74 @@ export function detectTorchCapability(track: MediaStreamTrack | undefined): bool
   if (!track || typeof track.getCapabilities !== "function") return false;
   const caps = track.getCapabilities();
   return Boolean((caps as unknown as { torch?: boolean }).torch);
+}
+
+export interface ZoomCapability {
+  supported: boolean;
+  min: number;
+  max: number;
+  step: number;
+  current: number;
+}
+
+/** Detects whether a media stream track supports optical/digital zoom. */
+export function detectZoomCapability(track: MediaStreamTrack | undefined): ZoomCapability {
+  if (!track || typeof track.getCapabilities !== "function") {
+    return { supported: false, min: 1, max: 1, step: 0.1, current: 1 };
+  }
+  const caps = track.getCapabilities() as unknown as {
+    zoom?: { min?: number; max?: number; step?: number };
+  };
+  if (!caps.zoom || typeof caps.zoom.min !== "number" || typeof caps.zoom.max !== "number") {
+    return { supported: false, min: 1, max: 1, step: 0.1, current: 1 };
+  }
+  const settings =
+    typeof track.getSettings === "function"
+      ? (track.getSettings() as unknown as { zoom?: number })
+      : {};
+  const min = caps.zoom.min;
+  const max = caps.zoom.max;
+  const step = caps.zoom.step && caps.zoom.step > 0 ? caps.zoom.step : 0.1;
+  const current = typeof settings.zoom === "number" ? settings.zoom : min;
+  return {
+    supported: max > min,
+    min,
+    max,
+    step,
+    current,
+  };
+}
+
+/**
+ * Parses a raw QR payload (Veritag `/v/:brand/:batch/:serial` or GS1 Digital Link
+ * `/01/:gtin/21/:serial`) into an internal app route, preserving any `#s=...` hash.
+ */
+export function parseQrRoute(rawPayload: string): string | null {
+  const trimmed = rawPayload.trim();
+  if (!trimmed) return null;
+
+  try {
+    const url = trimmed.startsWith("http")
+      ? new URL(trimmed)
+      : new URL(trimmed, "https://veritag.local");
+    const hashSuffix = url.hash ? url.hash : "";
+
+    const parsed = parseVerifyPath(url.pathname);
+    if (parsed) {
+      return `/v/${encodeURIComponent(parsed.brand)}/${encodeURIComponent(parsed.batch)}/${encodeURIComponent(parsed.serial)}${hashSuffix}`;
+    }
+
+    const gs1Match = url.pathname.match(/^\/01\/([^/]+)\/21\/([^/]+)\/?$/);
+    if (gs1Match?.[1] && gs1Match?.[2]) {
+      const gtin = decodeURIComponent(gs1Match[1]);
+      const serial = decodeURIComponent(gs1Match[2]);
+      return `/01/${encodeURIComponent(gtin)}/21/${encodeURIComponent(serial)}${hashSuffix}`;
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
 }
 
 /** Formats a user-friendly error message for camera access failures. */
@@ -50,6 +119,14 @@ export function QrScanner() {
   const [selectedDeviceId, setSelectedDeviceId] = useState<string | undefined>(undefined);
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [zoomCapability, setZoomCapability] = useState<ZoomCapability>({
+    supported: false,
+    min: 1,
+    max: 1,
+    step: 0.1,
+    current: 1,
+  });
+  const [zoomLevel, setZoomLevel] = useState(1);
   const [muted, setMuted] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -59,27 +136,23 @@ export function QrScanner() {
     setMuted(isScanMuted());
   }, []);
 
+  useEffect(() => {
+    return () => {
+      handleStopCamera();
+    };
+  }, []);
+
   function routeFromQrPayload(rawPayload: string): boolean {
     setScanError(null);
-    const trimmed = rawPayload.trim();
-    if (!trimmed) return false;
-
-    try {
-      const url = trimmed.startsWith("http")
-        ? new URL(trimmed)
-        : new URL(trimmed, "https://veritag.local");
-      const parsed = parseVerifyPath(url.pathname);
-      if (parsed) {
-        const hashSuffix = url.hash ? url.hash : "";
-        router.push(
-          `/v/${encodeURIComponent(parsed.brand)}/${encodeURIComponent(parsed.batch)}/${encodeURIComponent(parsed.serial)}${hashSuffix}`,
-        );
-        return true;
+    const targetRoute = parseQrRoute(rawPayload);
+    if (targetRoute) {
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        void enqueueOfflineScan(targetRoute);
       }
-    } catch {
-      // Fall through to error message
+      router.push(targetRoute);
+      return true;
     }
-    setScanError("QR payload does not match /v/:brand/:batch/:serial format");
+    setScanError("QR payload does not match /v/:brand/:batch/:serial or /01/:gtin/21/:serial format");
     return false;
   }
 
@@ -101,6 +174,12 @@ export function QrScanner() {
       setScanError("Camera access is not available in this browser.");
       return;
     }
+
+    // Stop any previously active stream before opening a new one.
+    if (streamRef.current) {
+      handleStopCamera();
+    }
+
     try {
       const constraints: MediaStreamConstraints = targetDeviceId
         ? { video: { deviceId: { exact: targetDeviceId } } }
@@ -110,6 +189,31 @@ export function QrScanner() {
       streamRef.current = stream;
       setCameraActive(true);
       setScanAnnouncement("Camera QR scanner started.");
+
+      const videoTrack = stream.getVideoTracks()[0];
+      setTorchSupported(detectTorchCapability(videoTrack));
+      setTorchOn(false);
+
+      const zoom = detectZoomCapability(videoTrack);
+      setZoomCapability(zoom);
+      setZoomLevel(zoom.current);
+
+      const devices = await enumerateVideoDevices();
+      setVideoDevices(devices);
+      if (targetDeviceId) {
+        setSelectedDeviceId(targetDeviceId);
+      } else {
+        const activeId =
+          videoTrack && typeof videoTrack.getSettings === "function"
+            ? videoTrack.getSettings().deviceId
+            : undefined;
+        if (activeId) {
+          setSelectedDeviceId(activeId);
+        } else if (devices[0]?.deviceId) {
+          setSelectedDeviceId(devices[0].deviceId);
+        }
+      }
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
@@ -160,8 +264,38 @@ export function QrScanner() {
       }
       streamRef.current = null;
     }
+    setTorchOn(false);
+    setTorchSupported(false);
+    setZoomCapability({ supported: false, min: 1, max: 1, step: 0.1, current: 1 });
     setCameraActive(false);
     setScanAnnouncement("Camera QR scanner stopped.");
+  }
+
+  async function handleToggleTorch() {
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || typeof track.applyConstraints !== "function") return;
+    const nextTorch = !torchOn;
+    try {
+      await track.applyConstraints({
+        advanced: [{ torch: nextTorch }],
+      } as unknown as MediaTrackConstraints);
+      setTorchOn(nextTorch);
+    } catch {
+      setScanError("Unable to toggle flashlight on this camera.");
+    }
+  }
+
+  async function handleZoomChange(nextZoom: number) {
+    setZoomLevel(nextZoom);
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track || typeof track.applyConstraints !== "function") return;
+    try {
+      await track.applyConstraints({
+        advanced: [{ zoom: nextZoom }],
+      } as unknown as MediaTrackConstraints);
+    } catch {
+      // Ignore unsupported zoom constraint errors during drag
+    }
   }
 
   async function handleSvgUpload(e: React.ChangeEvent<HTMLInputElement>) {
@@ -201,7 +335,7 @@ export function QrScanner() {
           {!cameraActive ? (
             <button
               type="button"
-              onClick={() => handleStartCamera()}
+              onClick={() => void handleStartCamera()}
               aria-label="Open camera QR scanner"
               className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
             >
@@ -221,20 +355,77 @@ export function QrScanner() {
       </div>
 
       {cameraActive && (
-        <video
-          ref={videoRef}
-          aria-label="Live QR code camera preview"
-          className="h-44 w-full rounded-lg bg-black object-cover"
-          muted
-          playsInline
-        />
+        <div className="space-y-2">
+          <video
+            ref={videoRef}
+            aria-label="Live QR code camera preview"
+            className="h-44 w-full rounded-lg bg-black object-cover"
+            muted
+            playsInline
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            {videoDevices.length > 0 && (
+              <select
+                aria-label="Select camera"
+                value={selectedDeviceId ?? ""}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  if (id) void handleStartCamera(id);
+                }}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                {videoDevices.map((device, idx) => (
+                  <option key={device.deviceId || idx} value={device.deviceId}>
+                    {device.label || `Camera ${idx + 1}`}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {torchSupported && (
+              <button
+                type="button"
+                onClick={() => void handleToggleTorch()}
+                aria-label={torchOn ? "Turn off flashlight" : "Turn on flashlight"}
+                aria-pressed={torchOn}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition ${
+                  torchOn
+                    ? "border-amber-400 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                }`}
+              >
+                {torchOn ? "Torch On" : "Torch Off"}
+              </button>
+            )}
+
+            {zoomCapability.supported && (
+              <label className="flex flex-1 items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                <span className="shrink-0 font-medium">Zoom</span>
+                <input
+                  type="range"
+                  aria-label="Camera zoom"
+                  min={zoomCapability.min}
+                  max={zoomCapability.max}
+                  step={zoomCapability.step}
+                  value={zoomLevel}
+                  onChange={(e) => void handleZoomChange(Number(e.target.value))}
+                  className="w-full accent-blue-600"
+                />
+                <span className="w-9 text-right font-mono text-[11px]">
+                  {zoomLevel.toFixed(1)}x
+                </span>
+              </label>
+            )}
+          </div>
+        </div>
       )}
 
       <div className="flex gap-2">
         <input
           type="text"
           aria-label="QR payload URL"
-          placeholder="Paste QR URL (/v/G.../batch/serial#s=...)"
+          placeholder="Paste QR URL (/v/G.../batch/serial#s=... or /01/gtin/21/serial)"
           value={pasteInput}
           onChange={(e) => setPasteInput(e.target.value)}
           className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"

@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from "next";
+import { OfflineBanner } from "@/components/OfflineBanner";
+import { AppThemeProvider } from "@/components/ThemeToggle";
 import { I18nProvider } from "@/lib/i18n";
 import { WalletProvider } from "@/lib/wallet-context";
 import "./globals.css";
@@ -24,7 +26,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
         <link rel="manifest" href="/manifest.json" />
         <link rel="icon" href="/icons/icon-192.svg" type="image/svg+xml" />
@@ -34,10 +36,15 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <meta name="apple-mobile-web-app-title" content="Veritag" />
       </head>
-      <body className="min-h-screen flex flex-col">
-        <I18nProvider>
-          <WalletProvider>{children}</WalletProvider>
-        </I18nProvider>
+      <body className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+        <AppThemeProvider>
+          <I18nProvider>
+            <WalletProvider>
+              <OfflineBanner />
+              {children}
+            </WalletProvider>
+          </I18nProvider>
+        </AppThemeProvider>
       </body>
     </html>
   );

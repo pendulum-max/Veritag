@@ -213,8 +213,8 @@ export default function ServiceCenterPage() {
     <div className="mx-auto max-w-5xl px-4 py-10 space-y-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Authorized Service Center Queue</h1>
-          <p className="text-sm text-slate-600">
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Authorized Service Center Queue</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
             Validate unit warranty eligibility on-chain and anchor signed diagnostic report hashes to
             Soroban.
           </p>
@@ -223,14 +223,14 @@ export default function ServiceCenterPage() {
           <button
             type="button"
             onClick={() => void connectRoleKeypair("service")}
-            className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800"
+            className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
           >
             Connect Service Center Signer
           </button>
         )}
       </div>
 
-      <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-[1fr_auto_auto]">
+      <div className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:grid-cols-[1fr_auto_auto]">
         <SerialSearchBar
           suggestions={searchSuggestions}
           onSearch={(q) => setSearchQuery(q)}
@@ -240,7 +240,7 @@ export default function ServiceCenterPage() {
           aria-label="Filter by authorized brand"
           value={selectedBrand}
           onChange={(e) => setSelectedBrand(e.target.value)}
-          className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+          className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
         >
           <option value="all">All Authorized Brands</option>
           {authorizedBrands.map((brand) => (
@@ -254,8 +254,8 @@ export default function ServiceCenterPage() {
           onClick={() => setShowPendingOnly((prev) => !prev)}
           className={`rounded-xl border px-3.5 py-2 text-xs font-semibold ${
             showPendingOnly
-              ? "border-amber-300 bg-amber-50 text-amber-800"
-              : "border-slate-300 bg-white text-slate-700"
+              ? "border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+              : "border-slate-300 bg-white text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           }`}
         >
           {showPendingOnly ? "Pending Queue Only" : "Showing All Claims"}
@@ -263,32 +263,32 @@ export default function ServiceCenterPage() {
       </div>
 
       {notice && (
-        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200">
           {notice}
         </div>
       )}
 
       <div className="space-y-4">
         {filteredClaims.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
             No matching warranty claims in queue.
           </div>
         ) : (
           filteredClaims.map((claim) => (
             <div
               key={`${claim.unitId}:${claim.claimId}`}
-              className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4"
+              className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <span className="text-xs font-semibold text-blue-600">
+                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">
                     Claim #{claim.claimId} · {claim.brandDomain}
                   </span>
-                  <p className="mt-1 break-all font-mono text-xs text-slate-600">
+                  <p className="mt-1 break-all font-mono text-xs text-slate-600 dark:text-slate-300">
                     Unit: {claim.unitId}
                   </p>
                   {claim.serialNumber && (
-                    <p className="mt-0.5 text-xs text-slate-500">
+                    <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
                       Serial: {claim.serialNumber} · Filed {claim.filedDate}
                     </p>
                   )}
@@ -297,8 +297,8 @@ export default function ServiceCenterPage() {
                   <span
                     className={`rounded-full px-3 py-1 text-xs font-semibold ${
                       claim.outcome === "Pending"
-                        ? "bg-amber-100 text-amber-800"
-                        : "bg-emerald-100 text-emerald-800"
+                        ? "bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200"
+                        : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
                     }`}
                   >
                     {claim.outcome}
@@ -307,7 +307,7 @@ export default function ServiceCenterPage() {
                     <button
                       type="button"
                       onClick={() => setActiveClaim(claim)}
-                      className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800"
+                      className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 dark:bg-blue-600 dark:hover:bg-blue-500"
                     >
                       Inspect &amp; Resolve
                     </button>
@@ -317,7 +317,7 @@ export default function ServiceCenterPage() {
 
               {claim.outcome !== "Pending" && (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <p className="break-all font-mono text-slate-500">
+                  <p className="break-all font-mono text-slate-600 dark:text-slate-400">
                     Anchored Report SHA-256: {claim.reportHash}
                   </p>
                   {claim.reportHash && (
@@ -325,7 +325,7 @@ export default function ServiceCenterPage() {
                       href={getFileDownloadUrl(claim.reportHash)}
                       target="_blank"
                       rel="noreferrer"
-                      className="font-semibold text-blue-600 hover:underline"
+                      className="font-semibold text-blue-600 hover:underline dark:text-blue-400"
                     >
                       Download Diagnostic Report
                     </a>

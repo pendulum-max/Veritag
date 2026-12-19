@@ -19,7 +19,8 @@ const STATUS_META: Record<
     title: "Genuine Factory Unit — Ready for First Activation",
     description:
       "This serial belongs to a verified manufacturer Merkle batch on Stellar and has never been claimed.",
-    classes: "border-emerald-200 bg-emerald-50 text-emerald-950",
+    classes:
+      "border-emerald-200 bg-emerald-50 text-emerald-950 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-100",
     dotClasses: "bg-emerald-500",
   },
   AuthenticActive: {
@@ -27,7 +28,8 @@ const STATUS_META: Record<
     title: "Genuine Registered Product",
     description:
       "Verified on-chain with active provenance and tamper-proof warranty tracking.",
-    classes: "border-blue-200 bg-blue-50 text-blue-950",
+    classes:
+      "border-blue-200 bg-blue-50 text-blue-950 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-100",
     dotClasses: "bg-blue-600",
   },
   AlreadyClaimedWarning: {
@@ -35,7 +37,8 @@ const STATUS_META: Record<
     title: "Already Claimed — Potential Cloned Label or Resale Unit",
     description:
       "Multiple activation attempts were recorded against this unit's secret. If sold as factory-sealed, treat with caution.",
-    classes: "border-amber-300 bg-amber-50 text-amber-950",
+    classes:
+      "border-amber-300 bg-amber-50 text-amber-950 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-100",
     dotClasses: "bg-amber-500",
   },
   Flagged: {
@@ -43,7 +46,8 @@ const STATUS_META: Record<
     title: "Flagged by Manufacturer",
     description:
       "The brand has flagged this specific serial number due to theft, diversion, or counterfeit evidence.",
-    classes: "border-red-300 bg-red-50 text-red-950",
+    classes:
+      "border-red-300 bg-red-50 text-red-950 dark:border-red-800 dark:bg-red-950/60 dark:text-red-100",
     dotClasses: "bg-red-600",
   },
   Recalled: {
@@ -51,7 +55,8 @@ const STATUS_META: Record<
     title: "Product Recall Active",
     description:
       "The manufacturer has issued an on-chain recall for this production batch. Do not use or resell this item.",
-    classes: "border-red-500 bg-red-50 text-red-950 ring-2 ring-red-500/60 animate-pulse",
+    classes:
+      "border-red-500 bg-red-50 text-red-950 ring-2 ring-red-500/60 animate-pulse dark:border-red-700 dark:bg-red-950/70 dark:text-red-100",
     dotClasses: "bg-red-600 animate-ping",
   },
   Retired: {
@@ -59,7 +64,8 @@ const STATUS_META: Record<
     title: "Original Unit Retired",
     description:
       "This unit was permanently retired following an authorized warranty replacement.",
-    classes: "border-slate-300 bg-slate-100 text-slate-900",
+    classes:
+      "border-slate-300 bg-slate-100 text-slate-900 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100",
     dotClasses: "bg-slate-500",
   },
   Archived: {
@@ -75,7 +81,8 @@ const STATUS_META: Record<
     title: "Not Found in Any Committed Batch",
     description:
       "No valid Merkle batch commitment matches this QR code on Stellar. Likely counterfeit or invalid link.",
-    classes: "border-red-300 bg-red-50 text-red-950",
+    classes:
+      "border-red-300 bg-red-50 text-red-950 dark:border-red-800 dark:bg-red-950/60 dark:text-red-100",
     dotClasses: "bg-red-600",
   },
 };
@@ -143,7 +150,7 @@ export function StatusBanner({
       role={status === "Recalled" ? "alert" : undefined}
       className={`rounded-2xl border p-6 shadow-sm ${meta.classes}`}
     >
-      <div className="inline-flex items-center gap-2 rounded-full bg-white/80 px-3 py-1 text-xs font-semibold uppercase tracking-wider shadow-sm">
+      <div className="inline-flex items-center gap-2 rounded-full bg-white/80 px-3 py-1 text-xs font-semibold uppercase tracking-wider shadow-sm dark:bg-slate-900/80 dark:text-slate-100">
         <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${meta.dotClasses}`} />
         {meta.badge}
       </div>

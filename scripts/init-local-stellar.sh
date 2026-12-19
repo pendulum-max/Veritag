@@ -45,7 +45,7 @@ FRIENDBOT_PORT="${FRIENDBOT_PORT:-8002}"
 
 HORIZON_URL="http://${QS_HOST}:${QS_PORT}"
 SOROBAN_RPC_URL="http://${QS_HOST}:${SOROBAN_PORT}"
-FRIENDBOT_URL="http://${QS_HOST}:${QS_PORT}/friendbot"
+FRIENDBOT_URL="http://${QS_HOST}:${FRIENDBOT_PORT}/"
 NETWORK_PASSPHRASE="Standalone Network ; February 2017"
 LOCAL_NETWORK_NAME="local-standalone"
 
@@ -62,8 +62,8 @@ FACTORY_WASM="$ROOT_DIR/target/wasm32v1-none/release/account_factory.wasm"
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-info()  { echo "  [INFO]  $*"; }
-step()  { echo ""; echo "==> $*"; }
+info()  { echo "  [INFO]  $*" >&2; }
+step()  { echo "" >&2; echo "==> $*" >&2; }
 die()   { echo "  [ERROR] $*" >&2; exit 1; }
 
 require_cmd() {
@@ -114,14 +114,18 @@ fund_account() {
 
   if ! stellar keys address "$identity" >/dev/null 2>&1; then
     info "Generating new keypair for '$identity'..."
-    stellar keys generate "$identity" --no-fund
+    stellar keys generate "$identity" --no-fund >&2
   fi
 
   address="$(stellar keys address "$identity")"
-  info "Funding $identity ($address) via Friendbot..."
-  curl -sf "${FRIENDBOT_URL}?addr=${address}" | jq -r '.hash' \
-    || die "Friendbot funding failed for $identity ($address)."
-  info "Funded: $address"
+  if curl -sf "${HORIZON_URL}/accounts/${address}" >/dev/null 2>&1; then
+    info "Account $identity ($address) already funded; skipping Friendbot."
+  else
+    info "Funding $identity ($address) via Friendbot..."
+    curl -sf "${FRIENDBOT_URL}?addr=${address}" | jq -r '.hash' >&2 \
+      || die "Friendbot funding failed for $identity ($address)."
+    info "Funded: $address"
+  fi
   echo "$address"
 }
 
@@ -263,6 +267,6 @@ echo "  Environment file:         $ENV_OUT"
 echo ""
 echo "Next steps:"
 echo "  source $ENV_OUT"
-echo "  pnpm --filter backend db:migrate"
-echo "  pnpm --filter backend dev"
+echo "  pnpm --filter @veritag/backend db:migrate"
+echo "  pnpm --filter @veritag/backend dev"
 echo "============================================================"

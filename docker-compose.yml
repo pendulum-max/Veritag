@@ -19,7 +19,7 @@ services:
       retries: 5
 
   minio:
-    image: minio/minio:latest
+    image: minio/minio:RELEASE.2025-02-28T09-55-16Z
     container_name: veritag-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -31,12 +31,17 @@ services:
       - "9001:9001"
     volumes:
       - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9000/minio/health/live || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   minio-init:
-    image: minio/mc
+    image: minio/mc:RELEASE.2025-02-21T16-00-46Z
     depends_on:
       minio:
-        condition: service_started
+        condition: service_healthy
     entrypoint: ["sh", "/init-minio.sh"]
     volumes:
       - ./scripts/init-minio.sh:/init-minio.sh:ro
@@ -55,13 +60,13 @@ services:
       postgres:
         condition: service_healthy
       minio:
-        condition: service_started
+        condition: service_healthy
       minio-init:
         condition: service_completed_successfully
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgres://veritag:veritag@postgres:5432/veritag
+      DATABASE_URL: postgres://${POSTGRES_USER:-veritag}:${POSTGRES_PASSWORD:-veritag}@postgres:5432/${POSTGRES_DB:-veritag}
       S3_ENDPOINT: http://minio:9000
       BACKEND_PORT: 4000
     ports:
@@ -81,7 +86,7 @@ services:
     env_file:
       - .env
     environment:
-      DATABASE_URL: postgres://veritag:veritag@postgres:5432/veritag
+      DATABASE_URL: postgres://${POSTGRES_USER:-veritag}:${POSTGRES_PASSWORD:-veritag}@postgres:5432/${POSTGRES_DB:-veritag}
     profiles:
       - full
 
@@ -92,7 +97,8 @@ services:
     container_name: veritag-web
     restart: unless-stopped
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     env_file:
       - .env
     environment:

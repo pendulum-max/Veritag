@@ -1,0 +1,8 @@
+target/
+node_modules/
+**/node_modules/
+.git/
+.env*
+.snapshots/
+**/coverage/
+web/.next/

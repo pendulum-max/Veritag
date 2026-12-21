@@ -65,7 +65,7 @@
     "buffer": "^6.0.3"
   },
   "devDependencies": {
-    "fast-check": "^3.23.2",
+    "fast-check": "^5.0.1",
     "jsqr": "^1.4.0",
     "typedoc": "^0.27.6",
     "typedoc-plugin-markdown": "^4.4.0"

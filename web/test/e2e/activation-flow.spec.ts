@@ -17,6 +17,10 @@ test.describe("QR scan-to-activation end-to-end flow", () => {
         value: undefined,
         configurable: true,
       });
+      if (navigator.credentials) {
+        navigator.credentials.get = () =>
+          Promise.reject(new DOMException("WebAuthn unavailable", "NotAllowedError"));
+      }
     });
 
     await page.route("**/v1/wallets/passkey", async (route) => {
@@ -47,9 +51,11 @@ test.describe("QR scan-to-activation end-to-end flow", () => {
     );
 
     // 1. Verify authenticity banner & product metadata
-    await expect(page.getByText(DEMO_SERIAL, { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("region", { name: "Product and Manufacturer Details" }).getByText(DEMO_SERIAL, { exact: true }),
+    ).toBeVisible();
     await expect(page.getByText("chronos-watches.swiss")).toBeVisible();
-    await expect(page.getByText("Claim & Activate Warranty")).toBeVisible();
+    await expect(page.getByRole("dialog").getByText("Claim & Activate Warranty")).toBeVisible();
 
     // 2. Verify secret was pre-filled from QR URL hash fragment (#s=...)
     const secretInput = page.getByPlaceholder("XXXX-XXXX-XXXX-XXXX");

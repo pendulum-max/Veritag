@@ -166,6 +166,6 @@ describe("Hardening #254, #256, #257, #258", () => {
     });
 
     const events = await repo.getUnitEvents(unitId);
-    expect(events.map((e) => e.id)).toEqual(["evt-1", "evt-2"]);
+    expect(events.items.map((e) => e.id)).toEqual(["evt-1", "evt-2"]);
   });
 });

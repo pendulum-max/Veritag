@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_PROOF_DEPTH,
   MerkleTree,
+  VeritagError,
   computeLeaf,
   computeSecretHash,
   computeSerialHash,
@@ -36,8 +37,8 @@ describe("merkle helpers & boundary cases", () => {
     expect(() => computeLeaf(valid, short)).toThrow(/must each be 32 bytes/);
 
     const brand = Keypair.random().publicKey();
-    expect(() => computeUnitId(brand, short, valid)).toThrow(/must be 32 bytes/);
-    expect(() => computeUnitId(brand, valid, short)).toThrow(/must be 32 bytes/);
+    expect(() => computeUnitId(brand, short, valid)).toThrow(/must each be 32 bytes/);
+    expect(() => computeUnitId(brand, valid, short)).toThrow(/must each be 32 bytes/);
 
     expect(() => hashPair(short, valid)).toThrow(/must be 32 bytes/);
     expect(() => hashPair(valid, short)).toThrow(/must be 32 bytes/);
@@ -57,9 +58,9 @@ describe("merkle helpers & boundary cases", () => {
     expect(single.getProof(0)).toEqual([]);
     expect(verifyMerkleProof(single.root, leaf, [])).toBe(true);
 
-    expect(() => single.getProof(-1)).toThrow(RangeError);
-    expect(() => single.getProof(1)).toThrow(RangeError);
-    expect(() => single.getProof(0.5)).toThrow(RangeError);
+    expect(() => single.getProof(-1)).toThrow(VeritagError);
+    expect(() => single.getProof(1)).toThrow(VeritagError);
+    expect(() => single.getProof(0.5)).toThrow(VeritagError);
   });
 
   it("returns false in verifyMerkleProof for invalid lengths or excessive depth", () => {

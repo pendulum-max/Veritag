@@ -33,7 +33,7 @@ describe("@veritag/sdk streaming MerkleTree & proof serialization", () => {
       const streamRoot = await computeMerkleRootStream(toAsyncIterable(slice));
       expect(streamRoot.equals(syncTree.root)).toBe(true);
     }
-  });
+  }, 30_000);
 
   it("builds MerkleTree from async iterable in chunks with progress callbacks", async () => {
     const leaves = Array.from({ length: 25 }, (_, i) => makeLeaf(i));

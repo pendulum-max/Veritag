@@ -20,6 +20,7 @@ describe("QR URL building & URI parsing", () => {
       brand: "GABC",
       batch: "batch1",
       serial: "SN-1",
+      secret: "sec",
     });
 
     expect(parseVerifyPath("/v/GABC/batch%2F1/SN%201")).toEqual({
@@ -44,6 +45,7 @@ describe("QR URL building & URI parsing", () => {
       brand: "GABC",
       batch: "batch1",
       serial: "SN-1",
+      secret: "xyz",
     });
 
     expect(parseVerifyUri("veritag://v/GABC/batch1/SN-2")).toEqual({
@@ -92,7 +94,7 @@ describe("QR matrix & SVG generation", () => {
 
   it("throws when QR payload exceeds 458 bytes", () => {
     expect(() => encodeQrMatrix("x".repeat(459))).toThrow(
-      /QR payload too large \(459 bytes; max supported is 458 bytes\)/,
+      /QR payload too large \(459 bytes; max supported for ECC L is 458 bytes\)/,
     );
   });
 

@@ -132,7 +132,7 @@ export function QrPrintPreviewModal({ items, onClose }: QrPrintPreviewModalProps
       >
         <div className="w-full max-w-5xl rounded-2xl border border-slate-200 bg-white shadow-2xl">
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-4 py-4 sm:px-6 print:hidden">
             <h2 id="qr-print-preview-title" className="text-base font-bold text-slate-900">
               QR Sticker Sheet Print Preview
             </h2>

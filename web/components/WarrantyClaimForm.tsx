@@ -437,10 +437,14 @@ export function WarrantyClaimForm({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <div>
-          <label className="block text-xs font-semibold uppercase text-slate-600">
+          <label
+            htmlFor="warranty-claim-unit"
+            className="block text-xs font-semibold uppercase text-slate-600"
+          >
             {t("warranty.selectUnit")}
           </label>
           <select
+            id="warranty-claim-unit"
             value={unitId}
             onChange={(e) => setUnitId(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"
@@ -454,10 +458,14 @@ export function WarrantyClaimForm({
         </div>
 
         <div>
-          <label className="block text-xs font-semibold uppercase text-slate-600">
+          <label
+            htmlFor="warranty-claim-category"
+            className="block text-xs font-semibold uppercase text-slate-600"
+          >
             {t("warranty.issueCategory")}
           </label>
           <select
+            id="warranty-claim-category"
             value={category}
             onChange={(e) => setCategory(e.target.value)}
             className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900"

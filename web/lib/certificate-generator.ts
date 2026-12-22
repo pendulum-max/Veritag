@@ -341,7 +341,7 @@ export function buildCertificatePdfBytes(data: WarrantyCertificateData): Uint8Ar
   const qrSvg = generateQrSvg(verifyUrl, { margin: 1 });
   const vbMatch = /viewBox="0 0 (\d+) (\d+)"/.exec(qrSvg);
   const pathMatch = /d="([^"]+)"/.exec(qrSvg);
-  if (vbMatch && pathMatch) {
+  if (vbMatch && pathMatch?.[1]) {
     const viewBoxSize = Number(vbMatch[1]);
     const qrX = 696;
     const qrY = 58;

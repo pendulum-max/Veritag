@@ -506,18 +506,20 @@ describe("@veritag/backend API & services", () => {
 
   it("executes parameterized SQL queries and schema migrations in PostgresRepository", async () => {
     const queries: Array<{ sql: string; params: unknown[] }> = [];
-    let appliedChecksum: string | null = null;
+    const appliedChecksums = new Map<string, string>();
     const mockPool = {
       connect: async () => ({
         query: async (sql: string, params: unknown[] = []) => {
           queries.push({ sql, params });
           if (sql.includes("SELECT checksum FROM schema_migrations")) {
+            const version = String(params[0]);
+            const checksum = appliedChecksums.get(version);
             return {
-              rows: appliedChecksum ? [{ checksum: appliedChecksum }] : [],
+              rows: checksum ? [{ checksum }] : [],
             };
           }
           if (sql.includes("INSERT INTO schema_migrations")) {
-            appliedChecksum = String(params[1]);
+            appliedChecksums.set(String(params[0]), String(params[1]));
           }
           return { rows: [] };
         },
@@ -553,7 +555,7 @@ describe("@veritag/backend API & services", () => {
     const pgRepo = new PostgresRepository(mockPool);
     const firstMigration = await pgRepo.ensureSchema();
     expect(firstMigration.applied).toBe(true);
-    expect(firstMigration.version).toBe("001_initial_schema");
+    expect(firstMigration.version).toBe("002_indexes_and_foreign_keys");
 
     const secondMigration = await pgRepo.ensureSchema();
     expect(secondMigration.applied).toBe(false);

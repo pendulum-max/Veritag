@@ -14,5 +14,7 @@ soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
+passkey_account = { path = "../passkey-account" }
+account_factory = { path = "../account-factory" }
 p256 = { version = "0.13.2", features = ["ecdsa"] }
 sha2 = "0.10.9"

@@ -1,6 +1,6 @@
 "use client";
 
-import { Keypair, type xdr } from "@stellar/stellar-sdk";
+import { Keypair, xdr } from "@stellar/stellar-sdk";
 import { Buffer } from "buffer";
 import {
   createContext,
@@ -12,8 +12,11 @@ import {
 } from "react";
 import {
   attachWebAuthnAssertionToXdr,
+  authenticateExistingPasskey,
+  createBackupPasskeyCredential,
   registerPasskeySmartWallet,
   signWithPasskeyAssertion,
+  type BackupPasskeyCredential,
 } from "./passkey";
 import {
   buildUnsignedRegistryTxXdr,

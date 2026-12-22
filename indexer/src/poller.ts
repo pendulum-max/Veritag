@@ -83,6 +83,23 @@ export class RpcEventsProvider implements SorobanEventsProvider {
   }
 }
 
+export interface LedgerGap {
+  fromLedger: number;
+  toLedger: number;
+  reason: string;
+}
+
+function isCursorOrRetentionError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes("cursor") ||
+    msg.includes("retention") ||
+    msg.includes("out of range") ||
+    msg.includes("startledger") ||
+    msg.includes("ledger")
+  );
+}
+
 export type PoisonPillPolicy = "fail-fast" | "dead-letter";
 
 export interface IndexerPollerOptions {
@@ -134,6 +151,12 @@ export class IndexerPoller {
   private latestNetworkLedger: number | null = null;
   private currentLedger = 0;
   private lastPollError: string | null = null;
+  private eventsFetchedTotal = 0;
+  private eventsAppliedTotal = 0;
+  private eventsFinalizedTotal = 0;
+  private eventsFailedTotal = 0;
+  private pollErrorsTotal = 0;
+  private lastPollDurationMs = 0;
   private hydrated = false;
 
   constructor(options: IndexerPollerOptions) {
@@ -587,28 +610,40 @@ export class IndexerPoller {
       const confirmedCutoff = lastPage.latestLedger - this.confirmationLedgers;
       let totalFetched = 0;
       let appliedCount = 0;
+      let failedCount = 0;
       let highestLedger = cursorState.lastLedger;
+      let latestCursor = cursorState.lastCursor;
 
-      const partitionTargetLedger = page.events.reduce(
-        (max, ev) => Math.max(max, ev.ledger),
-        Math.max(cursorState.lastLedger, page.latestLedger),
-      );
-      await this.writer.ensurePartitionsForLedger?.(partitionTargetLedger);
+      for (const page of pages) {
+        totalFetched += page.events.length;
+        const partitionTargetLedger = page.events.reduce(
+          (max, ev) => Math.max(max, ev.ledger),
+          Math.max(highestLedger, page.latestLedger),
+        );
+        await this.writer.ensurePartitionsForLedger?.(partitionTargetLedger);
 
-      for (const rawEv of page.events) {
-        highestLedger = Math.max(highestLedger, rawEv.ledger);
-        const decoded = decodeContractEvent(rawEv, this.contractKinds);
-        if (!decoded) continue;
+        const nextCursorValue = page.cursor || latestCursor;
+        const processed = await this.processEventPage({
+          rawEvents: page.events,
+          confirmedCutoff,
+          initialHighestLedger: highestLedger,
+          nextCursor: {
+            lastLedger: Math.max(highestLedger, page.latestLedger),
+            lastCursor: nextCursorValue,
+          },
+        });
+        appliedCount += processed.applied;
+        failedCount += processed.failed;
+        highestLedger = Math.max(highestLedger, processed.highestLedger);
+        latestCursor = nextCursorValue;
+      }
 
-        if (decoded.type === "account_deployed") {
-          this.addWatchedContractId(decoded.account, "passkey_account");
-        }
-
-        const isFinalized = decoded.ledger <= confirmedCutoff;
-        const { applied } = await this.writer.applyEvent(decoded, isFinalized);
-        if (applied) {
-          appliedCount++;
-        }
+      const nextLedger = Math.max(highestLedger, lastPage.latestLedger);
+      if (pages.every((p) => p.events.length === 0)) {
+        await this.writer.saveCursor({
+          lastLedger: nextLedger,
+          lastCursor: lastPage.cursor || latestCursor,
+        });
       }
 
       const newlyFinalized = await this.writer.finalizeEventsUpTo(confirmedCutoff);
@@ -616,15 +651,15 @@ export class IndexerPoller {
 
       this.currentLedger = nextLedger;
       this.lastPollError = null;
-      this.eventsFetchedTotal += page.events.length;
-      this.eventsAppliedTotal += processed.applied;
-      this.eventsFailedTotal += processed.failed;
+      this.eventsFetchedTotal += totalFetched;
+      this.eventsAppliedTotal += appliedCount;
+      this.eventsFailedTotal += failedCount;
       this.eventsFinalizedTotal += newlyFinalized;
       this.lastPollDurationMs = Date.now() - startedAt;
 
       return {
-        fetched: page.events.length,
-        applied: processed.applied,
+        fetched: totalFetched,
+        applied: appliedCount,
         finalized: newlyFinalized,
       };
     } catch (err) {
@@ -681,6 +716,7 @@ export class IndexerPoller {
       );
       await this.writer.ensurePartitionsForLedger?.(partitionTargetLedger);
 
+      const inRangeEvents: RawSorobanEvent[] = [];
       for (const rawEv of page.events) {
         maxEventLedger = Math.max(maxEventLedger, rawEv.ledger);
         if (rawEv.ledger <= toLedger) {

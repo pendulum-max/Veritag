@@ -36,6 +36,7 @@ async function setupVerifiedBrand(
   app: ReturnType<typeof createApp>,
   adminKp: Keypair,
   brandKp: Keypair,
+  repo?: InMemoryRepository,
 ): Promise<string> {
   const adminToken = await authenticateKeypair(app, adminKp);
   const brandToken = await authenticateKeypair(app, brandKp);
@@ -49,14 +50,24 @@ async function setupVerifiedBrand(
     body: JSON.stringify({ domain: "acme.example" }),
   });
 
-  await app.request(`/v1/admin/brands/${brandKp.publicKey()}/verify`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${adminToken}`,
-    },
-    body: JSON.stringify({ verified: true }),
-  });
+  if (repo) {
+    await repo.upsertBrand({
+      address: brandKp.publicKey(),
+      admin: brandKp.publicKey(),
+      domain: "acme.example",
+      verified: true,
+      createdAt: new Date().toISOString(),
+    });
+  } else {
+    await app.request(`/v1/admin/brands/${brandKp.publicKey()}/verify`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${adminToken}`,
+      },
+      body: JSON.stringify({ verified: true }),
+    });
+  }
 
   return brandToken;
 }
@@ -137,15 +148,14 @@ describe("Pagination and filtering (#249)", () => {
     const ownerKp = Keypair.random();
     const scKp = Keypair.random();
 
-    const config = {
-      ...loadConfig({}),
-      registryAdminSecret: adminKp.secret(),
-      jwtSecret: "test-jwt-secret-key",
-    };
+    const config = loadConfig({
+      REGISTRY_ADMIN_SECRET: adminKp.secret(),
+      JWT_SECRET: "test-jwt-secret-key",
+    });
     const repo = new InMemoryRepository();
     const app = createApp({ config, repo });
 
-    const brandToken = await setupVerifiedBrand(app, adminKp, brandKp);
+    const brandToken = await setupVerifiedBrand(app, adminKp, brandKp, repo);
     const ownerToken = await authenticateKeypair(app, ownerKp);
     const scToken = await authenticateKeypair(app, scKp);
 
@@ -296,14 +306,13 @@ describe("CSV streaming, formula injection & explicit purge (#261)", () => {
   it("streams >500 units in CSV export and purges secrets via explicit endpoint", async () => {
     const adminKp = Keypair.random();
     const brandKp = Keypair.random();
-    const config = {
-      ...loadConfig({}),
-      registryAdminSecret: adminKp.secret(),
-      jwtSecret: "test-jwt-secret-key",
-    };
+    const config = loadConfig({
+      REGISTRY_ADMIN_SECRET: adminKp.secret(),
+      JWT_SECRET: "test-jwt-secret-key",
+    });
     const repo = new InMemoryRepository();
     const app = createApp({ config, repo });
-    const brandToken = await setupVerifiedBrand(app, adminKp, brandKp);
+    const brandToken = await setupVerifiedBrand(app, adminKp, brandKp, repo);
 
     const serials = Array.from({ length: 600 }, (_, i) => (i === 0 ? "=SN000" : `SN${i}`));
     const createRes = await app.request("/v1/brands/batches", {
@@ -360,14 +369,13 @@ describe("Unit provenance graph & brand analytics (#260)", () => {
     const bobKp = Keypair.random();
     const scKp = Keypair.random();
 
-    const config = {
-      ...loadConfig({}),
-      registryAdminSecret: adminKp.secret(),
-      jwtSecret: "test-jwt-secret-key",
-    };
+    const config = loadConfig({
+      REGISTRY_ADMIN_SECRET: adminKp.secret(),
+      JWT_SECRET: "test-jwt-secret-key",
+    });
     const repo = new InMemoryRepository();
     const app = createApp({ config, repo });
-    const brandToken = await setupVerifiedBrand(app, adminKp, brandKp);
+    const brandToken = await setupVerifiedBrand(app, adminKp, brandKp, repo);
     const aliceToken = await authenticateKeypair(app, aliceKp);
 
     const missingProv = await app.request(`/v1/units/${"00".repeat(32)}/provenance`);

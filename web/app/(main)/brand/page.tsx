@@ -512,8 +512,8 @@ export default function BrandDashboardPage() {
     <div className="mx-auto max-w-6xl px-4 py-10 space-y-8 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">{t("brand.consoleTitle")}</h1>
-          <p className="text-sm text-slate-600">{t("brand.consoleSubtitle")}</p>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">{t("brand.consoleTitle")}</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">{t("brand.consoleSubtitle")}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {!session && (
@@ -548,9 +548,17 @@ export default function BrandDashboardPage() {
         </div>
       )}
 
-      {exportedLabels.length > 0 && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between">
+      {exportedLabels.length > 0 && (() => {
+        const inlinePageSize = 12;
+        const totalInlinePages = Math.max(1, Math.ceil(exportedLabels.length / inlinePageSize));
+        const safePage = Math.min(Math.max(1, inlinePreviewPage), totalInlinePages);
+        const pageSlice = exportedLabels.slice(
+          (safePage - 1) * inlinePageSize,
+          safePage * inlinePageSize,
+        );
+        return (
+          <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
               Printable Packaging QR &amp; Scratch-Off Labels
             </h2>
@@ -583,7 +591,7 @@ export default function BrandDashboardPage() {
             ))}
           </div>
           {totalInlinePages > 1 && (
-            <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 text-xs dark:border-slate-800">
               <button
                 type="button"
                 disabled={safePage <= 1}
@@ -605,12 +613,12 @@ export default function BrandDashboardPage() {
               </button>
             </div>
           )}
-        </section>
+          </section>
         );
       })()}
 
       <div className="grid gap-8 lg:grid-cols-12">
-        <div className="lg:col-span-4 space-y-6">
+        <div className="min-w-0 lg:col-span-4 space-y-6">
           <div
             role="tablist"
             aria-label="Batch creation mode"
@@ -649,9 +657,9 @@ export default function BrandDashboardPage() {
               onSubmit={handleCommitBatch}
               className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900"
             >
-              <h2 className="text-base font-bold text-slate-900">{t("brand.commitBatchTitle")}</h2>
+              <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t("brand.commitBatchTitle")}</h2>
               <div>
-                <label className="block text-xs font-semibold uppercase text-slate-600">
+                <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
                   {t("brand.batchCodeLabel")}
                 </label>
                 <input
@@ -674,7 +682,7 @@ export default function BrandDashboardPage() {
                   className="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="block text-xs font-semibold uppercase text-slate-600">
                     {t("brand.unitsLabel")}
@@ -713,15 +721,15 @@ export default function BrandDashboardPage() {
             <BatchUploadWizard onCommit={handleCsvWizardCommit} />
           )}
 
-          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4">
-            <h2 className="text-base font-bold text-slate-900">{t("brand.registryTitle")}</h2>
-            <div className="flex gap-2">
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t("brand.registryTitle")}</h2>
+            <div className="flex flex-col gap-2 sm:flex-row">
               <input
                 type="text"
                 value={domain}
                 onChange={(e) => setDomain(e.target.value)}
                 placeholder="brand-domain.com"
-                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                className="min-w-0 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
               />
               <button
                 type="button"
@@ -736,13 +744,13 @@ export default function BrandDashboardPage() {
               <label className="block text-xs font-semibold uppercase text-slate-600">
                 {t("brand.authorizeCenterLabel")}
               </label>
-              <div className="flex gap-2">
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <input
                   type="text"
                   placeholder="G... service center address"
                   value={serviceCenterInput}
                   onChange={(e) => setServiceCenterInput(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="min-w-0 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
                 <button
                   type="submit"
@@ -771,7 +779,7 @@ export default function BrandDashboardPage() {
           </div>
         </div>
 
-        <div className="lg:col-span-8 space-y-4">
+        <div className="min-w-0 lg:col-span-8 space-y-4">
           {isLoading ? (
             <>
               <MetricCardSkeleton count={3} />
@@ -784,9 +792,9 @@ export default function BrandDashboardPage() {
               className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">{b.batchCode}</h3>
-                  <p className="font-mono text-xs text-slate-600 dark:text-slate-400">
+                  <p className="break-all font-mono text-xs text-slate-600 dark:text-slate-400">
                     Batch ID: {b.batchId.slice(0, 20)}... · Root: {b.merkleRoot.slice(0, 16)}...
                   </p>
                 </div>
@@ -801,7 +809,7 @@ export default function BrandDashboardPage() {
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 text-sm">
+              <div className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-3">
                 <div className="rounded-xl bg-slate-50 p-3 dark:bg-slate-800">
                   <div className="text-xs text-slate-600 dark:text-slate-400">Batch Size</div>
                   <div className="font-bold text-slate-900 dark:text-slate-100">{b.unitCount.toLocaleString()}</div>
@@ -852,7 +860,15 @@ export default function BrandDashboardPage() {
                 {!b.recalled && (
                   <button
                     type="button"
-                    onClick={() => void handleRecall(b.batchId)}
+                    onClick={() => {
+                      setRecallError(null);
+                      setRecallModalState({
+                        isOpen: true,
+                        mode: "batch",
+                        batchId: b.batchId,
+                        batchCode: b.batchCode,
+                      });
+                    }}
                     className="rounded-xl border border-red-300 bg-red-50 px-3.5 py-2 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-900/60"
                   >
                     Recall Entire Batch

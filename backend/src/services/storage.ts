@@ -220,6 +220,9 @@ export class S3CompatibleObjectStorage implements ObjectStorageAdapter {
         body: Buffer.from(content),
       });
       if (res.ok) {
+        if (this.fallback) {
+          await this.fallback.put(content, mime);
+        }
         return { hash, storageKey, size: content.byteLength };
       }
       if (!this.fallback) {
@@ -234,6 +237,10 @@ export class S3CompatibleObjectStorage implements ObjectStorageAdapter {
   }
 
   async get(storageKey: string): Promise<Uint8Array | null> {
+    if (this.fallback) {
+      const cached = await this.fallback.get(storageKey);
+      if (cached) return cached;
+    }
     const targetUrl = `${this.endpoint}/${storageKey}`;
     try {
       const headers = this.buildSignedHeaders("GET", targetUrl, new Uint8Array(0));

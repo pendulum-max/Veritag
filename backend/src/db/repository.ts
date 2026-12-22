@@ -113,6 +113,24 @@ export interface ProvenanceGraph {
   edges: ProvenanceEdgeRecord[];
 }
 
+export interface NfcTagRecord {
+  tagUid: string;
+  unitId: string;
+  brand: string;
+  encryptedAesKey: string;
+  lastCounter: number;
+  updatedAt: string;
+}
+
+export interface ApiKeyRecord {
+  id: string;
+  keyHash: string;
+  partnerName: string;
+  rateLimitPerMin: number;
+  active: boolean;
+  createdAt: string;
+}
+
 export interface ActivateUnitInput {
   unit: UnitRecord;
   txHash: string;
@@ -376,6 +394,26 @@ export interface Repository {
   getPasskeyWalletByAddress(walletAddress: string): Promise<PasskeyWalletRecord | null>;
 
   getProvenanceGraph(unitId: string): Promise<ProvenanceGraph>;
+  getBrandAnalytics(brand: string): Promise<BrandBatchAnalytics[]>;
+
+  activateUnitAtomically(input: ActivateUnitInput): Promise<ActivateUnitResult>;
+  redeemTransferOfferAtomically(
+    input: RedeemTransferOfferInput,
+  ): Promise<RedeemTransferOfferResult>;
+  createClaimAtomically(input: CreateClaimInput): Promise<CreateClaimResult>;
+  resolveClaimAtomically(input: ResolveClaimInput): Promise<ResolveClaimResult>;
+
+  upsertNfcTag(tag: NfcTagRecord): Promise<void>;
+  getNfcTag(tagUid: string): Promise<NfcTagRecord | null>;
+  listNfcTags(): Promise<NfcTagRecord[]>;
+  advanceNfcCounter(
+    tagUid: string,
+    nextCounter: number,
+  ): Promise<{ updated: boolean; previousCounter: number }>;
+
+  upsertApiKey(key: ApiKeyRecord): Promise<void>;
+  getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null>;
+
   ping?(): Promise<boolean>;
   close?(): Promise<void>;
 }
@@ -726,6 +764,237 @@ export class InMemoryRepository implements Repository {
         claimsFiled: claimsByBatch.get(b.batchId) ?? 0,
       };
     });
+  }
+
+  async activateUnitAtomically(input: ActivateUnitInput): Promise<ActivateUnitResult> {
+    const existing = this.units.get(input.unit.unitId);
+    if (existing) {
+      const duplicateAttempts = existing.duplicateAttempts + 1;
+      const updated: UnitRecord = { ...existing, duplicateAttempts };
+      this.units.set(existing.unitId, updated);
+      await this.appendEvent({
+        id: `dup:${existing.unitId}:${duplicateAttempts}`,
+        unitId: existing.unitId,
+        brand: existing.brand,
+        batchId: existing.batchId,
+        type: "duplicate_attempt",
+        data: { caller: input.duplicateCaller },
+        ledger: input.ledger,
+        txHash: input.txHash,
+        finalized: input.ledger > 0,
+        createdAt: input.createdAt,
+      });
+      return { activated: false, unit: updated, duplicateAttempts };
+    }
+
+    const created: UnitRecord = { ...input.unit };
+    this.units.set(created.unitId, created);
+    await this.appendEvent({
+      id: `act:${created.unitId}`,
+      unitId: created.unitId,
+      brand: created.brand,
+      batchId: created.batchId,
+      type: "unit_activated",
+      data: { owner: created.owner, warranty_expiry: created.warrantyExpiry },
+      ledger: input.ledger,
+      txHash: input.txHash,
+      finalized: input.ledger > 0,
+      createdAt: input.createdAt,
+    });
+    return { activated: true, unit: created };
+  }
+
+  async redeemTransferOfferAtomically(
+    input: RedeemTransferOfferInput,
+  ): Promise<RedeemTransferOfferResult> {
+    const unit = this.units.get(input.unitId);
+    if (!unit) {
+      return { ok: false, status: 404, error: "UnitNotFound" };
+    }
+    if (unit.status === "Flagged" || unit.status === "Recalled" || unit.status === "Retired") {
+      return { ok: false, status: 409, error: "UnitNotTransferable" };
+    }
+    const offer = this.offers.get(input.unitId);
+    if (!offer) {
+      return { ok: false, status: 404, error: "TransferOfferNotFound" };
+    }
+    if (input.nowSec > offer.expiresAt) {
+      return { ok: false, status: 410, error: "TransferOfferExpired" };
+    }
+    if (offer.codeHash !== input.codeHash) {
+      return { ok: false, status: 400, error: "InvalidTransferCode" };
+    }
+    const previousOwner = unit.owner;
+    this.offers.delete(input.unitId);
+    this.units.set(unit.unitId, { ...unit, owner: input.newOwner });
+    await this.appendEvent({
+      id: `xfer:${unit.unitId}:${input.nowSec}`,
+      unitId: unit.unitId,
+      brand: unit.brand,
+      batchId: unit.batchId,
+      type: "unit_transferred",
+      data: { from: previousOwner, to: input.newOwner },
+      ledger: input.ledger,
+      txHash: input.txHash,
+      finalized: input.ledger > 0,
+      createdAt: input.createdAt,
+    });
+    return {
+      ok: true,
+      unitId: unit.unitId,
+      from: previousOwner,
+      to: input.newOwner,
+      warrantyExpiry: unit.warrantyExpiry,
+    };
+  }
+
+  async createClaimAtomically(input: CreateClaimInput): Promise<CreateClaimResult> {
+    const unit = this.units.get(input.unitId);
+    if (!unit) {
+      return { ok: false, status: 404, error: "UnitNotFound" };
+    }
+    if (unit.owner !== input.caller) {
+      return { ok: false, status: 403, error: "NotUnitOwner" };
+    }
+    if (unit.status !== "Active") {
+      return { ok: false, status: 409, error: "UnitNotActive" };
+    }
+    if (input.nowSec > unit.warrantyExpiry) {
+      return { ok: false, status: 409, error: "WarrantyExpired" };
+    }
+    if (unit.claimsUsed >= 5) {
+      return { ok: false, status: 409, error: "ClaimLimitReached" };
+    }
+    const authorized = await this.isServiceCenter(unit.brand, input.serviceCenter);
+    if (!authorized) {
+      return { ok: false, status: 403, error: "ServiceCenterNotAuthorized" };
+    }
+    const latestUnit = this.units.get(input.unitId);
+    if (!latestUnit) {
+      return { ok: false, status: 404, error: "UnitNotFound" };
+    }
+    if (latestUnit.claimsUsed >= 5) {
+      return { ok: false, status: 409, error: "ClaimLimitReached" };
+    }
+    const claimId = latestUnit.claimsUsed + 1;
+    this.units.set(latestUnit.unitId, { ...latestUnit, claimsUsed: claimId });
+    await this.upsertClaim({
+      unitId: unit.unitId,
+      claimId,
+      serviceCenter: input.serviceCenter,
+      outcome: "Pending",
+      reportHash: "0".repeat(64),
+      filedAt: input.nowSec,
+      resolvedAt: null,
+    });
+    await this.appendEvent({
+      id: `claim:${unit.unitId}:${claimId}`,
+      unitId: unit.unitId,
+      brand: unit.brand,
+      batchId: unit.batchId,
+      type: "claim_filed",
+      data: { claim_id: claimId, service_center: input.serviceCenter },
+      ledger: input.ledger,
+      txHash: input.txHash,
+      finalized: input.ledger > 0,
+      createdAt: input.createdAt,
+    });
+    return { ok: true, unitId: unit.unitId, claimId, outcome: "Pending" };
+  }
+
+  async resolveClaimAtomically(input: ResolveClaimInput): Promise<ResolveClaimResult> {
+    const unit = this.units.get(input.unitId);
+    if (!unit) {
+      return { ok: false, status: 404, error: "UnitNotFound" };
+    }
+    const authorized = await this.isServiceCenter(unit.brand, input.caller);
+    if (!authorized) {
+      return { ok: false, status: 403, error: "ServiceCenterNotAuthorized" };
+    }
+    const claimKey = `${input.unitId}:${input.claimId}`;
+    const claim = this.claims.get(claimKey);
+    if (!claim) {
+      return { ok: false, status: 404, error: "ClaimNotFound" };
+    }
+    if (claim.serviceCenter !== input.caller) {
+      return { ok: false, status: 403, error: "NotAssignedServiceCenter" };
+    }
+    if (claim.outcome !== "Pending") {
+      return { ok: false, status: 409, error: "ClaimAlreadyResolved" };
+    }
+    this.claims.set(claimKey, {
+      ...claim,
+      outcome: input.outcome,
+      reportHash: input.reportHash,
+      resolvedAt: input.resolvedAt,
+    });
+    if (input.outcome === "Replaced") {
+      this.units.set(unit.unitId, { ...unit, status: "Retired" });
+    }
+    await this.appendEvent({
+      id: `resolve:${unit.unitId}:${input.claimId}`,
+      unitId: unit.unitId,
+      brand: unit.brand,
+      batchId: unit.batchId,
+      type: "claim_resolved",
+      data: {
+        claim_id: input.claimId,
+        outcome: input.outcome,
+        report_hash: input.reportHash,
+      },
+      ledger: input.ledger,
+      txHash: input.txHash,
+      finalized: input.ledger > 0,
+      createdAt: input.createdAt,
+    });
+    return {
+      ok: true,
+      unitId: unit.unitId,
+      claimId: input.claimId,
+      outcome: input.outcome,
+      reportHash: input.reportHash,
+      resolvedAt: input.resolvedAt,
+    };
+  }
+
+  async upsertNfcTag(tag: NfcTagRecord): Promise<void> {
+    this.nfcTags.set(tag.tagUid.toLowerCase(), { ...tag, tagUid: tag.tagUid.toLowerCase() });
+  }
+
+  async getNfcTag(tagUid: string): Promise<NfcTagRecord | null> {
+    return this.nfcTags.get(tagUid.toLowerCase()) ?? null;
+  }
+
+  async listNfcTags(): Promise<NfcTagRecord[]> {
+    return [...this.nfcTags.values()].map((t) => ({ ...t }));
+  }
+
+  async advanceNfcCounter(
+    tagUid: string,
+    nextCounter: number,
+  ): Promise<{ updated: boolean; previousCounter: number }> {
+    const key = tagUid.toLowerCase();
+    const existing = this.nfcTags.get(key);
+    if (!existing) {
+      return { updated: false, previousCounter: 0 };
+    }
+    if (nextCounter <= existing.lastCounter) {
+      return { updated: false, previousCounter: existing.lastCounter };
+    }
+    this.nfcTags.set(key, {
+      ...existing,
+      lastCounter: nextCounter,
+      updatedAt: new Date().toISOString(),
+    });
+    return { updated: true, previousCounter: existing.lastCounter };
+  }
+
+  async upsertApiKey(key: ApiKeyRecord): Promise<void> {
+    this.apiKeys.set(key.keyHash, { ...key });
+  }
+
+  async getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
+    return this.apiKeys.get(keyHash) ?? null;
   }
 }
 
@@ -1762,5 +2031,431 @@ export class PostgresRepository implements Repository {
       suspiciousScanUnits: Number(row.suspicious_scan_units),
       claimsFiled: Number(row.claims_filed),
     }));
+  }
+
+  async activateUnitAtomically(input: ActivateUnitInput): Promise<ActivateUnitResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const existingRes = await client.query(
+        `SELECT unit_id, brand, batch_id, owner, status, activated_at, warranty_expiry, claims_used, duplicate_attempts, scan_count
+         FROM units WHERE unit_id = $1 FOR UPDATE`,
+        [input.unit.unitId],
+      );
+      if (existingRes.rows.length > 0) {
+        const row = existingRes.rows[0]!;
+        const duplicateAttempts = Number(row.duplicate_attempts) + 1;
+        await client.query(
+          `UPDATE units SET duplicate_attempts = $2 WHERE unit_id = $1`,
+          [input.unit.unitId, duplicateAttempts],
+        );
+        await client.query(
+          `INSERT INTO unit_events (id, unit_id, brand, batch_id, event_type, data, ledger, tx_hash, finalized, created_at)
+           VALUES ($1, $2, $3, $4, 'duplicate_attempt', $5, $6, $7, $8, $9)
+           ON CONFLICT (id) DO NOTHING`,
+          [
+            `dup:${input.unit.unitId}:${duplicateAttempts}`,
+            input.unit.unitId,
+            String(row.brand),
+            String(row.batch_id),
+            JSON.stringify({ caller: input.duplicateCaller }),
+            input.ledger,
+            input.txHash,
+            input.ledger > 0,
+            input.createdAt,
+          ],
+        );
+        await client.query("COMMIT");
+        return {
+          activated: false,
+          duplicateAttempts,
+          unit: {
+            unitId: String(row.unit_id),
+            brand: String(row.brand),
+            batchId: String(row.batch_id),
+            owner: String(row.owner),
+            status: row.status as UnitRecord["status"],
+            activatedAt: Number(row.activated_at),
+            warrantyExpiry: Number(row.warranty_expiry),
+            claimsUsed: Number(row.claims_used),
+            duplicateAttempts,
+            scanCount: Number(row.scan_count),
+          },
+        };
+      }
+
+      await client.query(
+        `INSERT INTO units (unit_id, brand, batch_id, owner, status, activated_at, warranty_expiry, claims_used, duplicate_attempts, scan_count)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [
+          input.unit.unitId,
+          input.unit.brand,
+          input.unit.batchId,
+          input.unit.owner,
+          input.unit.status,
+          input.unit.activatedAt,
+          input.unit.warrantyExpiry,
+          input.unit.claimsUsed,
+          input.unit.duplicateAttempts,
+          input.unit.scanCount,
+        ],
+      );
+      await client.query(
+        `INSERT INTO unit_events (id, unit_id, brand, batch_id, event_type, data, ledger, tx_hash, finalized, created_at)
+         VALUES ($1, $2, $3, $4, 'unit_activated', $5, $6, $7, $8, $9)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          `act:${input.unit.unitId}`,
+          input.unit.unitId,
+          input.unit.brand,
+          input.unit.batchId,
+          JSON.stringify({ owner: input.unit.owner, warranty_expiry: input.unit.warrantyExpiry }),
+          input.ledger,
+          input.txHash,
+          input.ledger > 0,
+          input.createdAt,
+        ],
+      );
+      await client.query("COMMIT");
+      return { activated: true, unit: { ...input.unit } };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async redeemTransferOfferAtomically(
+    input: RedeemTransferOfferInput,
+  ): Promise<RedeemTransferOfferResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const unitRes = await client.query(
+        `SELECT unit_id, brand, batch_id, owner, status, warranty_expiry FROM units WHERE unit_id = $1 FOR UPDATE`,
+        [input.unitId],
+      );
+      if (unitRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 404, error: "UnitNotFound" };
+      }
+      const unit = unitRes.rows[0]!;
+      const status = String(unit.status);
+      if (status === "Flagged" || status === "Recalled" || status === "Retired") {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 409, error: "UnitNotTransferable" };
+      }
+      const offerRes = await client.query(
+        `SELECT code_hash, expires_at FROM transfer_offers WHERE unit_id = $1 FOR UPDATE`,
+        [input.unitId],
+      );
+      if (offerRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 404, error: "TransferOfferNotFound" };
+      }
+      const offer = offerRes.rows[0]!;
+      if (input.nowSec > Number(offer.expires_at)) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 410, error: "TransferOfferExpired" };
+      }
+      if (String(offer.code_hash) !== input.codeHash) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 400, error: "InvalidTransferCode" };
+      }
+      const previousOwner = String(unit.owner);
+      await client.query(`DELETE FROM transfer_offers WHERE unit_id = $1`, [input.unitId]);
+      await client.query(`UPDATE units SET owner = $2 WHERE unit_id = $1`, [
+        input.unitId,
+        input.newOwner,
+      ]);
+      await client.query(
+        `INSERT INTO unit_events (id, unit_id, brand, batch_id, event_type, data, ledger, tx_hash, finalized, created_at)
+         VALUES ($1, $2, $3, $4, 'unit_transferred', $5, $6, $7, $8, $9)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          `xfer:${input.unitId}:${input.nowSec}`,
+          input.unitId,
+          String(unit.brand),
+          String(unit.batch_id),
+          JSON.stringify({ from: previousOwner, to: input.newOwner }),
+          input.ledger,
+          input.txHash,
+          input.ledger > 0,
+          input.createdAt,
+        ],
+      );
+      await client.query("COMMIT");
+      return {
+        ok: true,
+        unitId: input.unitId,
+        from: previousOwner,
+        to: input.newOwner,
+        warrantyExpiry: Number(unit.warranty_expiry),
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async createClaimAtomically(input: CreateClaimInput): Promise<CreateClaimResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const unitRes = await client.query(
+        `SELECT unit_id, brand, batch_id, owner, status, warranty_expiry, claims_used FROM units WHERE unit_id = $1 FOR UPDATE`,
+        [input.unitId],
+      );
+      if (unitRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 404, error: "UnitNotFound" };
+      }
+      const unit = unitRes.rows[0]!;
+      if (String(unit.owner) !== input.caller) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 403, error: "NotUnitOwner" };
+      }
+      if (String(unit.status) !== "Active") {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 409, error: "UnitNotActive" };
+      }
+      if (input.nowSec > Number(unit.warranty_expiry)) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 409, error: "WarrantyExpired" };
+      }
+      if (Number(unit.claims_used) >= 5) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 409, error: "ClaimLimitReached" };
+      }
+      const scRes = await client.query(
+        `SELECT authorized FROM service_centers WHERE brand = $1 AND service_center = $2`,
+        [String(unit.brand), input.serviceCenter],
+      );
+      if (scRes.rows.length === 0 || !Boolean(scRes.rows[0]!.authorized)) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 403, error: "ServiceCenterNotAuthorized" };
+      }
+      const claimId = Number(unit.claims_used) + 1;
+      await client.query(`UPDATE units SET claims_used = $2 WHERE unit_id = $1`, [
+        input.unitId,
+        claimId,
+      ]);
+      await client.query(
+        `INSERT INTO claims (unit_id, claim_id, service_center, outcome, report_hash, filed_at, resolved_at)
+         VALUES ($1, $2, $3, 'Pending', $4, $5, NULL)`,
+        [input.unitId, claimId, input.serviceCenter, "0".repeat(64), input.nowSec],
+      );
+      await client.query(
+        `INSERT INTO unit_events (id, unit_id, brand, batch_id, event_type, data, ledger, tx_hash, finalized, created_at)
+         VALUES ($1, $2, $3, $4, 'claim_filed', $5, $6, $7, $8, $9)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          `claim:${input.unitId}:${claimId}`,
+          input.unitId,
+          String(unit.brand),
+          String(unit.batch_id),
+          JSON.stringify({ claim_id: claimId, service_center: input.serviceCenter }),
+          input.ledger,
+          input.txHash,
+          input.ledger > 0,
+          input.createdAt,
+        ],
+      );
+      await client.query("COMMIT");
+      return { ok: true, unitId: input.unitId, claimId, outcome: "Pending" };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async resolveClaimAtomically(input: ResolveClaimInput): Promise<ResolveClaimResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const unitRes = await client.query(
+        `SELECT unit_id, brand, batch_id FROM units WHERE unit_id = $1 FOR UPDATE`,
+        [input.unitId],
+      );
+      if (unitRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 404, error: "UnitNotFound" };
+      }
+      const unit = unitRes.rows[0]!;
+      const claimRes = await client.query(
+        `SELECT service_center, outcome FROM claims WHERE unit_id = $1 AND claim_id = $2 FOR UPDATE`,
+        [input.unitId, input.claimId],
+      );
+      if (claimRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 404, error: "ClaimNotFound" };
+      }
+      const claim = claimRes.rows[0]!;
+      if (String(claim.service_center) !== input.caller) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 403, error: "NotAssignedServiceCenter" };
+      }
+      const scRes = await client.query(
+        `SELECT authorized FROM service_centers WHERE brand = $1 AND service_center = $2`,
+        [String(unit.brand), input.caller],
+      );
+      if (scRes.rows.length === 0 || !Boolean(scRes.rows[0]!.authorized)) {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 403, error: "ServiceCenterNotAuthorized" };
+      }
+      if (String(claim.outcome) !== "Pending") {
+        await client.query("ROLLBACK");
+        return { ok: false, status: 409, error: "ClaimAlreadyResolved" };
+      }
+      await client.query(
+        `UPDATE claims SET outcome = $3, report_hash = $4, resolved_at = $5 WHERE unit_id = $1 AND claim_id = $2`,
+        [input.unitId, input.claimId, input.outcome, input.reportHash, input.resolvedAt],
+      );
+      if (input.outcome === "Replaced") {
+        await client.query(`UPDATE units SET status = 'Retired' WHERE unit_id = $1`, [input.unitId]);
+      }
+      await client.query(
+        `INSERT INTO unit_events (id, unit_id, brand, batch_id, event_type, data, ledger, tx_hash, finalized, created_at)
+         VALUES ($1, $2, $3, $4, 'claim_resolved', $5, $6, $7, $8, $9)
+         ON CONFLICT (id) DO NOTHING`,
+        [
+          `resolve:${input.unitId}:${input.claimId}`,
+          input.unitId,
+          String(unit.brand),
+          String(unit.batch_id),
+          JSON.stringify({
+            claim_id: input.claimId,
+            outcome: input.outcome,
+            report_hash: input.reportHash,
+          }),
+          input.ledger,
+          input.txHash,
+          input.ledger > 0,
+          input.createdAt,
+        ],
+      );
+      await client.query("COMMIT");
+      return {
+        ok: true,
+        unitId: input.unitId,
+        claimId: input.claimId,
+        outcome: input.outcome,
+        reportHash: input.reportHash,
+        resolvedAt: input.resolvedAt,
+      };
+    } catch (err) {
+      await client.query("ROLLBACK");
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async upsertNfcTag(tag: NfcTagRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO nfc_tags (tag_uid, unit_id, brand, encrypted_aes_key, last_counter, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (tag_uid) DO UPDATE SET
+         unit_id = EXCLUDED.unit_id,
+         brand = EXCLUDED.brand,
+         encrypted_aes_key = EXCLUDED.encrypted_aes_key,
+         last_counter = EXCLUDED.last_counter,
+         updated_at = EXCLUDED.updated_at`,
+      [
+        tag.tagUid.toLowerCase(),
+        tag.unitId,
+        tag.brand,
+        tag.encryptedAesKey,
+        tag.lastCounter,
+        tag.updatedAt,
+      ],
+    );
+  }
+
+  async getNfcTag(tagUid: string): Promise<NfcTagRecord | null> {
+    const res = await this.pool.query(
+      `SELECT tag_uid, unit_id, brand, encrypted_aes_key, last_counter, updated_at
+       FROM nfc_tags WHERE tag_uid = $1`,
+      [tagUid.toLowerCase()],
+    );
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0]!;
+    return {
+      tagUid: String(row.tag_uid),
+      unitId: String(row.unit_id),
+      brand: String(row.brand),
+      encryptedAesKey: String(row.encrypted_aes_key),
+      lastCounter: Number(row.last_counter),
+      updatedAt: new Date(String(row.updated_at)).toISOString(),
+    };
+  }
+
+  async listNfcTags(): Promise<NfcTagRecord[]> {
+    const res = await this.pool.query(
+      `SELECT tag_uid, unit_id, brand, encrypted_aes_key, last_counter, updated_at FROM nfc_tags`,
+    );
+    return res.rows.map((row) => ({
+      tagUid: String(row.tag_uid),
+      unitId: String(row.unit_id),
+      brand: String(row.brand),
+      encryptedAesKey: String(row.encrypted_aes_key),
+      lastCounter: Number(row.last_counter),
+      updatedAt: new Date(String(row.updated_at)).toISOString(),
+    }));
+  }
+
+  async advanceNfcCounter(
+    tagUid: string,
+    nextCounter: number,
+  ): Promise<{ updated: boolean; previousCounter: number }> {
+    const key = tagUid.toLowerCase();
+    const res = await this.pool.query(
+      `UPDATE nfc_tags
+       SET last_counter = $2, updated_at = NOW()
+       WHERE tag_uid = $1 AND last_counter < $2
+       RETURNING last_counter`,
+      [key, nextCounter],
+    );
+    if (res.rows.length > 0) {
+      return { updated: true, previousCounter: nextCounter - 1 };
+    }
+    const existing = await this.getNfcTag(key);
+    return { updated: false, previousCounter: existing?.lastCounter ?? 0 };
+  }
+
+  async upsertApiKey(key: ApiKeyRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO api_keys (id, key_hash, partner_name, rate_limit_per_min, active, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT (id) DO UPDATE SET
+         key_hash = EXCLUDED.key_hash,
+         partner_name = EXCLUDED.partner_name,
+         rate_limit_per_min = EXCLUDED.rate_limit_per_min,
+         active = EXCLUDED.active`,
+      [key.id, key.keyHash, key.partnerName, key.rateLimitPerMin, key.active, key.createdAt],
+    );
+  }
+
+  async getApiKeyByHash(keyHash: string): Promise<ApiKeyRecord | null> {
+    const res = await this.pool.query(
+      `SELECT id, key_hash, partner_name, rate_limit_per_min, active, created_at
+       FROM api_keys WHERE key_hash = $1`,
+      [keyHash],
+    );
+    if (res.rows.length === 0) return null;
+    const row = res.rows[0]!;
+    return {
+      id: String(row.id),
+      keyHash: String(row.key_hash),
+      partnerName: String(row.partner_name),
+      rateLimitPerMin: Number(row.rate_limit_per_min),
+      active: Boolean(row.active),
+      createdAt: new Date(String(row.created_at)).toISOString(),
+    };
   }
 }

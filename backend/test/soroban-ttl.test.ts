@@ -30,6 +30,9 @@ describe("SorobanTransactionService & TtlMaintenanceWorker", () => {
         id: "sim-1",
         latestLedger: 100,
         events: [],
+        minResourceFee: "100",
+        transactionData: {},
+        _parsed: true,
         result: { retval: xdr.ScVal.scvU32(42) },
       })),
       getAccount: vi.fn(async (pub: string) => new Account(pub, "1")),
@@ -85,24 +88,26 @@ describe("SorobanTransactionService & TtlMaintenanceWorker", () => {
     expect(notRestore).toBe(false);
 
     // ensureEntriesRestored submits restoreFootprint when restorePreamble is present
+    const restoreTxData = new xdr.SorobanTransactionData({
+      ext: xdr.ExtensionPoint.v0(),
+      resources: new xdr.SorobanResources({
+        footprint: new xdr.LedgerFootprint({ readOnly: [], readWrite: [] }),
+        instructions: 0,
+        diskReadBytes: 0,
+        writeBytes: 0,
+      }),
+      resourceFee: xdr.Int64.fromString("0"),
+    });
     const restoreSim = {
       id: "sim-restore",
       latestLedger: 100,
       events: [],
+      minResourceFee: "5000",
+      transactionData: { build: () => restoreTxData },
+      _parsed: true,
       restorePreamble: {
         minResourceFee: "5000",
-        transactionData: {
-          build: () => new xdr.SorobanTransactionData({
-            ext: new xdr.ExtensionPoint(0),
-            resources: new xdr.SorobanResources({
-              footprint: new xdr.LedgerFootprint({ readOnly: [], readWrite: [] }),
-              instructions: 0,
-              diskReadBytes: 0,
-              writeBytes: 0,
-            }),
-            resourceFee: xdr.Int64.fromString("0"),
-          }),
-        },
+        transactionData: { build: () => restoreTxData },
       },
       result: { retval: xdr.ScVal.scvVoid() },
     } as unknown as rpc.Api.SimulateTransactionRestoreResponse;
@@ -151,8 +156,7 @@ describe("SorobanTransactionService & TtlMaintenanceWorker", () => {
       .build();
     tx.sign(userKp);
 
-    const fallbackRes = await svc.submitSponsoredEnvelope(tx.toXDR());
-    expect(fallbackRes.status).toBe("SIMULATED_OFFLINE");
+    await expect(svc.submitSponsoredEnvelope(tx.toXDR())).rejects.toThrow();
   });
 
   it("TtlMaintenanceWorker skips recalled/expired/non-active entries and continues on relay errors", async () => {

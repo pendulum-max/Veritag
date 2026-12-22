@@ -1,10 +1,11 @@
 use super::*;
 use soroban_sdk::{
+    crypto::Hash,
     events::Event,
     testutils::{
         storage::Persistent as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    IntoVal,
+    IntoVal, Symbol, Val, Vec,
 };
 
 const PASSKEY_ACCOUNT_WASM: &[u8] =
@@ -52,7 +53,6 @@ fn test_deterministic_address_prediction_and_deployment() {
 
     let deployed_a = client.deploy(&salt_a, &cred_id, &pubkey, &None);
     assert_eq!(deployed_a, predicted_a);
-    assert!(client.is_deployed(&salt_a));
     assert_eq!(
         env.events().all().filter_by_contract(&factory_id),
         [AccountDeployed {
@@ -62,6 +62,7 @@ fn test_deterministic_address_prediction_and_deployment() {
         }
         .to_xdr(&env, &factory_id)]
     );
+    assert!(client.is_deployed(&salt_a));
 
     // Idempotent re-deploy returns the same address without failing
     let deployed_again = client.deploy(&salt_a, &cred_id, &pubkey, &None);
@@ -233,7 +234,7 @@ fn test_repeated_deploy_extends_deployed_by_salt_ttl() {
     assert!(initial_ttl > 0);
 
     env.ledger()
-        .with_mut(|ledger| ledger.sequence_number += 100_000);
+        .with_mut(|ledger| ledger.sequence_number += 510_000);
     let aged_ttl = env.as_contract(&factory_id, || {
         env.storage().persistent().get_ttl(&salt_key)
     });

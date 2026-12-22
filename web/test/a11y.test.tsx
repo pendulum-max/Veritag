@@ -69,7 +69,7 @@ const SAMPLE_CLAIM: ServiceClaimItem = {
 const SAMPLE_SUMMARY: VerificationSummary = {
   authentic: true,
   status: "AuthenticActive",
-  suspiciousScanVolume: false,
+  unitId: "55aa66bb77cc88dd99ee00ff112233445566778899aabbccddeeff0011223344",
   brand: {
     address: "GB7TAYRUZGE6TVT7NHP5SMIZRNQA6PLM423EYISAOAP3MKYIQMVYP2JO",
     domain: "chronos-watches.swiss",
@@ -78,19 +78,24 @@ const SAMPLE_SUMMARY: VerificationSummary = {
   batch: {
     batchId: "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b",
     merkleRoot: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
-    unitCount: 1000,
     warrantyMonths: 24,
     recalled: false,
   },
   unit: {
-    unitId: "55aa66bb77cc88dd99ee00ff112233445566778899aabbccddeeff0011223344",
-    serial: "CH-2026-ACTIVE-04",
-    warrantyValid: true,
+    ownerAnonymized: "G...YP2JO",
+    status: "Active",
+    activatedAt: Math.floor(Date.now() / 1000) - 86_400,
     warrantyExpiry: Math.floor(Date.now() / 1000) + 86_400 * 365,
+    warrantyValid: true,
     claimsUsed: 0,
+    duplicateAttempts: 0,
+    ownershipTransfers: 0,
   },
+  scanCount: 1,
+  suspiciousScanVolume: false,
   contractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD2KM",
-  source: "demo",
+  ledgerSequence: 12345,
+  source: "demo-preview",
 };
 
 describe("#324 Automated axe-core accessibility checks", () => {

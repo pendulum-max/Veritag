@@ -1,15 +1,21 @@
 extern crate std;
 
+use account_factory::{AccountFactoryContract, AccountFactoryContractClient};
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
+use passkey_account::{AccountSignature, WebAuthnCredential};
 use sha2::{Digest, Sha256};
 use soroban_sdk::{
     events::Event,
     testutils::{
-        storage::{Persistent as _, Temporary as _},
-        Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
+        storage::Persistent as _, Address as _, Events as _, Ledger as _, MockAuth, MockAuthInvoke,
     },
-    xdr::ToXdr,
-    Address, Bytes, BytesN, Env, IntoVal, String, Vec,
+    xdr::{
+        HashIdPreimage, HashIdPreimageSorobanAuthorizationWithAddress, InvokeContractArgs, Limits,
+        ScAddress, ScSymbol, ScVal, SorobanAddressCredentials, SorobanAuthorizationEntry,
+        SorobanAuthorizedFunction, SorobanAuthorizedInvocation, SorobanCredentials, ToXdr,
+        WriteXdr,
+    },
+    Address, Bytes, BytesN, Env, IntoVal, String, TryFromVal, Val, Vec,
 };
 
 use crate::{
@@ -17,11 +23,12 @@ use crate::{
         BatchFrozen, BatchMetadataUpdated, BatchUnfrozen, ContractUpgraded,
         CustodyCheckpointRecorded,
     },
-    merkle::{compute_leaf, hash_pair, sha256_bytes, MAX_PROOF_DEPTH},
+    merkle::{compute_leaf, hash_pair, sha256_bytes, verify_proof, MAX_PROOF_DEPTH},
     storage::DataKey,
     types::{
-        ClaimOutcome, RegistryError, UnitStatus, VerifyStatus, DEFAULT_MAX_CLAIMS_PER_UNIT,
-        SECONDS_PER_MONTH,
+        BatchStatus, ClaimOutcome, CustodyCheckpoint, RegistryError, UnitStatus, VerifyStatus,
+        WarrantyTransferPolicy, DEFAULT_MAX_CLAIMS_PER_UNIT, SECONDS_PER_MONTH,
+        TRANSFER_COOLDOWN_SECONDS,
     },
     VeritagRegistry, VeritagRegistryClient,
 };
@@ -280,6 +287,7 @@ fn test_brand_verification_revocation_and_domain_update() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     let unit_id = f.client.activate(
         &f.brand,
@@ -328,10 +336,6 @@ fn test_brand_verification_revocation_and_domain_update() {
         },
     }]);
     f.client.update_brand_domain(&f.brand, &new_domain);
-
-    let record = f.client.get_brand(&f.brand).unwrap();
-    assert_eq!(record.domain, new_domain);
-    assert!(!record.verified);
     assert_eq!(
         f.env.events().all(),
         [BrandDomainUpdated {
@@ -340,6 +344,10 @@ fn test_brand_verification_revocation_and_domain_update() {
         }
         .to_xdr(&f.env, &f.contract_id)]
     );
+
+    let record = f.client.get_brand(&f.brand).unwrap();
+    assert_eq!(record.domain, new_domain);
+    assert!(!record.verified);
 
     let next_batch = f.hash_str("BATCH-AFTER-DOMAIN-UPDATE");
     assert_eq!(
@@ -351,7 +359,8 @@ fn test_brand_verification_revocation_and_domain_update() {
             &meta_hash,
             &1,
             &None,
-            &None
+            &None,
+            &WarrantyTransferPolicy::Full,
         ),
         Err(Ok(RegistryError::BrandNotVerified))
     );
@@ -395,7 +404,6 @@ fn test_brand_verification_revocation_and_domain_update() {
         },
     }]);
     f.client.revoke_brand_verification(&f.brand, &reason_hash);
-    assert!(!f.client.get_brand(&f.brand).unwrap().verified);
     assert_eq!(
         f.env.events().all(),
         [BrandVerificationRevoked {
@@ -404,6 +412,7 @@ fn test_brand_verification_revocation_and_domain_update() {
         }
         .to_xdr(&f.env, &f.contract_id)]
     );
+    assert!(!f.client.get_brand(&f.brand).unwrap().verified);
     assert_eq!(
         f.client.try_commit_batch(
             &f.brand,
@@ -413,7 +422,8 @@ fn test_brand_verification_revocation_and_domain_update() {
             &meta_hash,
             &1,
             &None,
-            &None
+            &None,
+            &WarrantyTransferPolicy::Full,
         ),
         Err(Ok(RegistryError::BrandNotVerified))
     );
@@ -644,6 +654,7 @@ fn test_merkle_verify_proof_properties_for_sizes_one_through_sixty_four() {
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
 
     for size in 1..=64usize {
+        env.cost_estimate().budget().reset_unlimited();
         let leaves: std::vec::Vec<BytesN<32>> = (0..size)
             .map(|_| BytesN::from_array(&env, &deterministic_bytes32(&mut state)))
             .collect();
@@ -747,6 +758,7 @@ fn test_commit_reveal_activation_prevents_frontrunning_and_premature_reveal() {
         &3,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert!(
         !f.client
@@ -1435,7 +1447,7 @@ fn test_unflag_unit_requires_brand_governance() {
     let recall_proposal = f.client.propose_brand_action(
         &f.brand,
         &f.brand,
-        &BrandAction::RecallBatch(batch_id.clone(), f.hash_str("recall-batch")),
+        &BrandAction::RecallBatch(batch_id.clone(), 3, f.hash_str("recall-batch")),
     );
     assert!(f
         .client
@@ -1467,6 +1479,7 @@ fn test_recall_amendment_escalates_and_preserves_original_timestamp() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
 
     let initial_notice = f.hash_str("cosmetic-recall");
@@ -1574,7 +1587,7 @@ fn test_multisig_recall_and_amendment_governance() {
     let recall_proposal = f.client.propose_brand_action(
         &f.brand,
         &f.brand,
-        &BrandAction::RecallBatch(batch_id.clone(), initial_notice),
+        &BrandAction::RecallBatch(batch_id.clone(), 3, initial_notice),
     );
     assert!(f
         .client
@@ -1589,7 +1602,7 @@ fn test_multisig_recall_and_amendment_governance() {
         f.client.try_propose_brand_action(
             &f.brand,
             &f.brand,
-            &BrandAction::RecallBatch(batch_id.clone(), f.hash_str("duplicate-recall")),
+            &BrandAction::RecallBatch(batch_id.clone(), 3, f.hash_str("duplicate-recall")),
         ),
         Err(Ok(RegistryError::BatchRecalled))
     );
@@ -1636,6 +1649,7 @@ fn test_ttl_extension_and_strict_authorization() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
 
     let unit_id = f.client.activate(
@@ -1711,6 +1725,7 @@ fn test_batch_expiration() {
         &3,
         &Some(expiry),
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert_eq!(
         f.client.get_batch(&f.brand, &batch_id).unwrap().status,
@@ -1787,14 +1802,24 @@ fn test_batch_expiration_invalid_commit_and_no_expiry() {
                 &meta,
                 &1,
                 &Some(expiry),
-                &None
+                &None,
+                &WarrantyTransferPolicy::Full,
             ),
             Err(Ok(RegistryError::InvalidInput))
         );
         assert!(f.client.get_batch(&f.brand, &batch_id).is_none());
     }
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &meta, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &meta,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     assert_eq!(
         f.client.get_batch(&f.brand, &batch_id).unwrap().expires_at,
         None
@@ -1863,6 +1888,7 @@ fn activate_warranty_unit(f: &TestFixture<'_>, warranty_months: u32) -> BytesN<3
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     f.client.activate(
         &f.brand,
@@ -2094,6 +2120,7 @@ fn test_merged_batch_metadata_and_expiration_storage() {
         &1,
         &Some(expiry),
         &Some(metadata.clone()),
+        &WarrantyTransferPolicy::Full,
     );
     let batch = f.client.get_batch(&f.brand, &batch_id).unwrap();
     assert_eq!(batch.expires_at, Some(expiry));
@@ -2203,6 +2230,7 @@ fn test_freeze_and_unfreeze_batch() {
         &2,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert!(!f.client.get_batch(&f.brand, &batch_id).unwrap().frozen);
 
@@ -2285,8 +2313,17 @@ fn test_freeze_requires_current_brand_admin() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("BATCH-FREEZE-AUTH");
     let root = f.hash_str("ROOT");
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     f.client.rotate_brand_admin(&f.brand, &f.bob);
 
     for method in ["freeze_batch", "unfreeze_batch"] {
@@ -2350,8 +2387,17 @@ fn test_freeze_missing_batch_and_permanent_recall() {
         Err(Ok(RegistryError::BrandNotFound))
     );
     let (root, units) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     let unit_id = f.client.activate(
         &f.brand,
         &batch_id,
@@ -2406,6 +2452,7 @@ fn test_freeze_legacy_batch_preserves_expiration() {
         &2,
         &Some(expiry),
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     let batch = f.client.get_batch(&f.brand, &batch_id).unwrap();
     let value: Val = batch.into_val(&f.env);
@@ -2479,6 +2526,7 @@ fn test_freeze_requires_multisig_approval() {
         &1,
         &None,
         &Some(metadata.clone()),
+        &WarrantyTransferPolicy::Full,
     );
     f.client.configure_brand_admins(
         &f.brand,
@@ -2526,8 +2574,17 @@ fn test_freeze_preserves_unit_retirement_guard() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("RETIRED-FREEZE");
     let (root, units) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     let unit_id = f.client.activate(
         &f.brand,
         &batch_id,
@@ -2574,6 +2631,7 @@ fn test_merkle_batch_commit_bounds() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert_eq!(
         f.client
@@ -2593,6 +2651,7 @@ fn test_merkle_batch_commit_bounds() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert_eq!(
         f.client
@@ -2609,8 +2668,17 @@ fn test_merkle_batch_commit_bounds() {
         (&u32_max_batch, u32::MAX),
     ] {
         assert_eq!(
-            f.client
-                .try_commit_batch(&f.brand, batch_id, &root, &months, &meta, &1, &None, &None,),
+            f.client.try_commit_batch(
+                &f.brand,
+                batch_id,
+                &root,
+                &months,
+                &meta,
+                &1,
+                &None,
+                &None,
+                &WarrantyTransferPolicy::Full,
+            ),
             Err(Ok(RegistryError::InvalidInput))
         );
         assert!(f.client.get_batch(&f.brand, batch_id).is_none());
@@ -2628,6 +2696,7 @@ fn test_merkle_batch_commit_bounds() {
             &1,
             &None,
             &None,
+            &WarrantyTransferPolicy::Full,
         ),
         Err(Ok(RegistryError::InvalidInput))
     );
@@ -2651,6 +2720,7 @@ fn test_transfer_count_increments_and_respects_batch_caps() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     let unit_id = f.client.activate(
         &f.brand,
@@ -2685,9 +2755,6 @@ fn test_transfer_count_increments_and_respects_batch_caps() {
 
     f.client.set_max_transfers(&f.brand, &batch_id, &Some(1));
     f.client.redeem_transfer(&unit_id, &code1, &f.bob);
-    let after_first = f.client.get_unit(&unit_id).unwrap();
-    assert_eq!(after_first.owner, f.bob);
-    assert_eq!(after_first.transfer_count, 1);
     assert_eq!(
         f.env.events().all(),
         [UnitTransferred {
@@ -2698,6 +2765,9 @@ fn test_transfer_count_increments_and_respects_batch_caps() {
         }
         .to_xdr(&f.env, &f.contract_id)]
     );
+    let after_first = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(after_first.owner, f.bob);
+    assert_eq!(after_first.transfer_count, 1);
 
     let code2 = Bytes::from_slice(&f.env, b"TRANSFER-CODE-TWO");
     let code_hash2 = sha256_bytes(&f.env, &code2);
@@ -2716,9 +2786,6 @@ fn test_transfer_count_increments_and_respects_batch_caps() {
     f.client
         .create_transfer_offer(&unit_id, &code_hash2, &(now3 + 3600));
     f.client.redeem_transfer(&unit_id, &code2, &f.alice);
-    let after_second = f.client.get_unit(&unit_id).unwrap();
-    assert_eq!(after_second.owner, f.alice);
-    assert_eq!(after_second.transfer_count, 2);
     assert_eq!(
         f.env.events().all(),
         [UnitTransferred {
@@ -2729,6 +2796,9 @@ fn test_transfer_count_increments_and_respects_batch_caps() {
         }
         .to_xdr(&f.env, &f.contract_id)]
     );
+    let after_second = f.client.get_unit(&unit_id).unwrap();
+    assert_eq!(after_second.owner, f.alice);
+    assert_eq!(after_second.transfer_count, 2);
 
     let now4 = f.env.ledger().timestamp();
     assert_eq!(
@@ -2763,8 +2833,17 @@ fn test_batch_max_claims_override_and_fallback() {
     let meta = f.hash_str("META");
 
     let lower_batch = f.hash_str("BATCH-CLAIMS-LOWER");
-    f.client
-        .commit_batch(&f.brand, &lower_batch, &root, &12, &meta, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &lower_batch,
+        &root,
+        &12,
+        &meta,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     let lower_unit = f.client.activate(
         &f.brand,
         &lower_batch,
@@ -2798,8 +2877,17 @@ fn test_batch_max_claims_override_and_fallback() {
     );
 
     let higher_batch = f.hash_str("BATCH-CLAIMS-HIGHER");
-    f.client
-        .commit_batch(&f.brand, &higher_batch, &root, &12, &meta, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &higher_batch,
+        &root,
+        &12,
+        &meta,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
     let higher_unit = f.client.activate(
         &f.brand,
         &higher_batch,
@@ -2811,8 +2899,26 @@ fn test_batch_max_claims_override_and_fallback() {
     f.client
         .set_batch_max_claims(&f.brand, &higher_batch, &Some(3));
     assert_eq!(f.client.file_claim(&higher_unit, &f.service_center), 1);
+    f.client.resolve_claim(
+        &higher_unit,
+        &1,
+        &ClaimOutcome::Repaired,
+        &f.hash_str("CLAIM-1-RES"),
+    );
     assert_eq!(f.client.file_claim(&higher_unit, &f.service_center), 2);
+    f.client.resolve_claim(
+        &higher_unit,
+        &2,
+        &ClaimOutcome::Repaired,
+        &f.hash_str("CLAIM-2-RES"),
+    );
     assert_eq!(f.client.file_claim(&higher_unit, &f.service_center), 3);
+    f.client.resolve_claim(
+        &higher_unit,
+        &3,
+        &ClaimOutcome::Repaired,
+        &f.hash_str("CLAIM-3-RES"),
+    );
     assert_eq!(
         f.client.try_file_claim(&higher_unit, &f.service_center),
         Err(Ok(RegistryError::ClaimLimitReached))
@@ -2828,6 +2934,7 @@ fn test_batch_max_claims_override_and_fallback() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     let fallback_unit = f.client.activate(
         &f.brand,
@@ -2853,7 +2960,19 @@ fn test_batch_max_claims_override_and_fallback() {
         None
     );
     assert_eq!(f.client.file_claim(&fallback_unit, &f.service_center), 1);
+    f.client.resolve_claim(
+        &fallback_unit,
+        &1,
+        &ClaimOutcome::Repaired,
+        &f.hash_str("FALLBACK-CLAIM-1-RES"),
+    );
     assert_eq!(f.client.file_claim(&fallback_unit, &f.service_center), 2);
+    f.client.resolve_claim(
+        &fallback_unit,
+        &2,
+        &ClaimOutcome::Repaired,
+        &f.hash_str("FALLBACK-CLAIM-2-RES"),
+    );
     assert_eq!(
         f.client.try_file_claim(&fallback_unit, &f.service_center),
         Err(Ok(RegistryError::ClaimLimitReached))
@@ -2877,6 +2996,7 @@ fn test_batch_max_claims_multisig_governance() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     f.client.configure_brand_admins(
         &f.brand,
@@ -2930,6 +3050,7 @@ fn test_registry_pause_circuit_breaker() {
         &3,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     let unit0 = f.client.activate(
         &f.brand,
@@ -2967,6 +3088,7 @@ fn test_registry_pause_circuit_breaker() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     let safety_unit = f.client.activate(
         &f.brand,
@@ -3011,6 +3133,7 @@ fn test_registry_pause_circuit_breaker() {
             &1,
             &None,
             &None,
+            &WarrantyTransferPolicy::Full,
         ),
         Err(Ok(RegistryError::ContractPaused))
     );
@@ -3112,6 +3235,7 @@ fn test_registry_pause_circuit_breaker() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     assert!(f.client.get_batch(&f.brand, &paused_commit_batch).is_some());
     let activated = f.client.activate(
@@ -3128,7 +3252,6 @@ fn test_registry_pause_circuit_breaker() {
     assert!(f.client.get_transfer_offer(&unit1).is_some());
     f.client.redeem_transfer(&unit0, &redeem_code, &f.bob);
     assert_eq!(f.client.get_unit(&unit0).unwrap().owner, f.bob);
-    assert_eq!(f.client.file_claim(&unit0, &f.service_center), 2);
     f.client.resolve_claim(
         &unit0,
         &pending_claim,
@@ -3139,6 +3262,7 @@ fn test_registry_pause_circuit_breaker() {
         f.client.get_claim(&unit0, &pending_claim).unwrap().outcome,
         ClaimOutcome::Repaired
     );
+    assert_eq!(f.client.file_claim(&unit0, &f.service_center), 2);
     assert_eq!(
         f.client.extend_warranty(&f.brand, &unit0, &1),
         expiry_before + SECONDS_PER_MONTH
@@ -3275,8 +3399,17 @@ fn test_storage_fast_paths_and_budget() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("FAST-PATH-BATCH");
     let (root, units) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
 
     f.env.cost_estimate().budget().reset_unlimited();
     let typed_batch = f.client.get_batch(&f.brand, &batch_id).unwrap();
@@ -3367,16 +3500,21 @@ fn test_update_batch_metadata_cid_and_multisig_action() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("METADATA-BATCH");
     let (root, _) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
 
     let first_metadata = f.hash_str("ipfs-v1");
     f.client
         .update_batch_metadata_cid(&f.brand, &batch_id, &Some(first_metadata.clone()));
-    assert_eq!(
-        f.client.get_batch_metadata_cid(&f.brand, &batch_id),
-        Some(first_metadata.clone())
-    );
     assert_eq!(
         f.env.events().all(),
         [BatchMetadataUpdated {
@@ -3385,6 +3523,10 @@ fn test_update_batch_metadata_cid_and_multisig_action() {
             metadata_cid: Some(first_metadata.clone()),
         }
         .to_xdr(&f.env, &f.contract_id)]
+    );
+    assert_eq!(
+        f.client.get_batch_metadata_cid(&f.brand, &batch_id),
+        Some(first_metadata.clone())
     );
 
     f.client.configure_brand_admins(
@@ -3431,8 +3573,17 @@ fn test_custody_checkpoint_authorization_and_ordering() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("CUSTODY-ORDER");
     let (root, _) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
 
     assert_eq!(
         f.client
@@ -3542,6 +3693,7 @@ fn test_custody_checkpoint_rejects_expired_and_recalled_batches() {
         &1,
         &None,
         &None,
+        &WarrantyTransferPolicy::Full,
     );
     f.client.recall_batch(&f.brand, &recalled_batch, &1, &root);
     assert_eq!(
@@ -3582,8 +3734,17 @@ fn test_hardware_attestation_activation_binds_chip_key_and_counter() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("HARDWARE-ACTIVATION");
     let (root, units) = f.build_sample_batch(2);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &2, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &2,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
 
     let (serial_hash, secret, _, proof) = &units[0];
     let unit_id = f.client.compute_unit_id(&f.brand, &batch_id, serial_hash);
@@ -3625,8 +3786,17 @@ fn test_hardware_attestation_rejects_wrong_key_and_invalid_pubkey() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("HARDWARE-REJECT");
     let (root, units) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
 
     let (serial_hash, secret, _, proof) = &units[0];
     let unit_id = f.client.compute_unit_id(&f.brand, &batch_id, serial_hash);
@@ -3674,8 +3844,17 @@ fn test_hardware_tap_rejects_replay_and_advances_counter() {
     f.setup_verified_brand();
     let batch_id = f.hash_str("HARDWARE-TAPS");
     let (root, units) = f.build_sample_batch(1);
-    f.client
-        .commit_batch(&f.brand, &batch_id, &root, &12, &root, &1, &None, &None);
+    f.client.commit_batch(
+        &f.brand,
+        &batch_id,
+        &root,
+        &12,
+        &root,
+        &1,
+        &None,
+        &None,
+        &WarrantyTransferPolicy::Full,
+    );
 
     let (serial_hash, secret, _, proof) = &units[0];
     let unit_id = f.client.compute_unit_id(&f.brand, &batch_id, serial_hash);
@@ -4972,16 +5151,6 @@ struct TestPasskeyWallet {
     signing_key: SigningKey,
 }
 
-fn generate_p256_keypair(env: &Env, seed_byte: u8) -> (SigningKey, BytesN<65>) {
-    let mut secret_bytes = [seed_byte; 32];
-    secret_bytes[0] = seed_byte.wrapping_add(1);
-    let signing_key = SigningKey::from_bytes((&secret_bytes).into()).unwrap();
-    let encoded = signing_key.verifying_key().to_encoded_point(false);
-    let mut pubkey_arr = [0u8; 65];
-    pubkey_arr.copy_from_slice(encoded.as_bytes());
-    (signing_key, BytesN::from_array(env, &pubkey_arr))
-}
-
 fn sign_passkey_payload(
     env: &Env,
     wallet: &TestPasskeyWallet,
@@ -5003,7 +5172,7 @@ fn sign_passkey_payload(
     let rp_hash = Sha256::digest(b"veritag.stellar.org");
     auth_data[..32].copy_from_slice(&rp_hash);
     auth_data[32] = 0x05;
-    auth_data[33..37].copy_from_slice(&1u32.to_be_bytes());
+    auth_data[33..37].copy_from_slice(&((account_nonce + 1) as u32).to_be_bytes());
 
     let client_data_hash = Sha256::digest(client_json_str.as_bytes());
     let mut signed_bytes = std::vec::Vec::with_capacity(69);

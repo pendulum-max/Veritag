@@ -834,8 +834,17 @@ export class SlidingWindowRateLimiter {
     this.store = store ?? new InMemoryRateLimitStore();
   }
 
-  async check(key: string, nowMs = Date.now()): Promise<RateLimitDecision> {
-    return this.store.checkAndRecord(key, this.maxHits, this.windowMs, nowMs);
+  async check(
+    key: string,
+    nowMs = Date.now(),
+    maxHitsOverride?: number,
+  ): Promise<RateLimitDecision> {
+    return this.store.checkAndRecord(
+      key,
+      maxHitsOverride ?? this.maxHits,
+      this.windowMs,
+      nowMs,
+    );
   }
 
   async allow(key: string, nowMs = Date.now()): Promise<boolean> {

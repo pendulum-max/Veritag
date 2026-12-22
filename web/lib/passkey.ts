@@ -416,13 +416,16 @@ export function attachWebAuthnAssertionToXdr(
 ): string {
   const tx = TransactionBuilder.fromXDR(unsignedXdr, PUBLIC_CONFIG.networkPassphrase);
   const envelope = tx.toEnvelope();
-  const v1 = envelope.v1();
+  if (envelope.type !== "envelopeTypeTx") {
+    throw new Error("Expected v1 transaction envelope for WebAuthn assertion");
+  }
+  const v1 = envelope.v1;
 
-  const firstOp = v1.tx().operations()[0];
-  if (firstOp && firstOp.body().switch().name === "invokeHostFunction") {
-    const invokeOp = firstOp.body().invokeHostFunctionOp();
-    const hostFn = invokeOp.hostFunction();
-    if (hostFn.switch().name === "hostFunctionTypeInvokeContract") {
+  const firstOp = v1.tx.operations[0];
+  if (firstOp && firstOp.body.type === "invokeHostFunction") {
+    const invokeOp = firstOp.body.invokeHostFunctionOp;
+    const hostFn = invokeOp.hostFunction;
+    if (hostFn.type === "hostFunctionTypeInvokeContract") {
       const signatureMap = xdr.ScVal.scvMap([
         new xdr.ScMapEntry({
           key: xdr.ScVal.scvSymbol("authenticator_data"),
@@ -454,19 +457,19 @@ export function attachWebAuthnAssertionToXdr(
         credentials: xdr.SorobanCredentials.sorobanCredentialsAddress(
           new xdr.SorobanAddressCredentials({
             address: scAddress,
-            nonce: new xdr.Int64(0),
+            nonce: xdr.Int64.fromString("0"),
             signatureExpirationLedger: 0,
             signature: signatureMap,
           }),
         ),
         rootInvocation: new xdr.SorobanAuthorizedInvocation({
           function: xdr.SorobanAuthorizedFunction.sorobanAuthorizedFunctionTypeContractFn(
-            hostFn.invokeContract(),
+            hostFn.invokeContract,
           ),
           subInvocations: [],
         }),
       });
-      invokeOp.auth([...invokeOp.auth(), authEntry]);
+      invokeOp.auth.push(authEntry);
     }
   }
 
@@ -474,10 +477,7 @@ export function attachWebAuthnAssertionToXdr(
   if (sigBytes.length === 64) {
     const hint = Buffer.alloc(4);
     Buffer.from(assertion.credentialId, "utf8").copy(hint, 0, 0, 4);
-    v1.signatures([
-      ...v1.signatures(),
-      new xdr.DecoratedSignature({ hint, signature: sigBytes }),
-    ]);
+    v1.signatures.push(new xdr.DecoratedSignature({ hint, signature: sigBytes }));
   }
 
   return envelope.toXDR("base64");

@@ -4,7 +4,8 @@ use soroban_sdk::{
 
 use crate::types::{
     ActivationCommitment, Batch, BatchStatus, Brand, BrandActionProposal, BrandAdminConfig, Claim,
-    Config, RecallInfo, ServiceCenter, TransferOffer, Unit, UnitRetirement, SECONDS_PER_MONTH,
+    Config, CustodyCheckpoint, RecallInfo, ServiceCenter, TransferOffer, Unit, UnitRetirement,
+    WarrantyTransferPolicy, SECONDS_PER_MONTH,
 };
 
 /// Storage layout used before optional expiration was introduced.
@@ -66,6 +67,9 @@ pub enum DataKey {
     Offer(BytesN<32>),
     Claim(BytesN<32>, u32),
     ActivationCommitment(BytesN<32>),
+    CustodyActor(Address, Address),
+    BatchCheckpointCount(Address, BytesN<32>),
+    BatchCheckpoint(Address, BytesN<32>, u32),
 }
 
 fn clamp_ttl(env: &Env, threshold: u32, extend_to: u32) -> (u32, u32) {
@@ -158,10 +162,10 @@ pub fn get_brand(env: &Env, brand: &Address) -> Option<Brand> {
         .storage()
         .persistent()
         .get(&DataKey::Brand(brand.clone()))?;
-    if let Ok(record) = Brand::try_from_val(env, &value) {
-        return Some(record);
+    let mut fields = Map::<Symbol, Val>::try_from_val(env, &value).expect("invalid brand storage");
+    if fields.len() == 7 {
+        return Some(Brand::try_from_val(env, &value).expect("invalid brand storage"));
     }
-    let fields = Map::<Symbol, Val>::try_from_val(env, &value).expect("invalid brand storage");
     Some(if fields.len() == 4 {
         let legacy = LegacyBrand::try_from_val(env, &value).expect("invalid brand storage");
         Brand {
@@ -177,7 +181,16 @@ pub fn get_brand(env: &Env, brand: &Address) -> Option<Brand> {
             next_action_id: 0,
         }
     } else {
-        Brand::try_from_val(env, &value).expect("invalid brand storage")
+        let gen_key = Symbol::new(env, "admin_generation");
+        if !fields.contains_key(gen_key.clone()) {
+            fields.set(gen_key, 0u32.into_val(env));
+        }
+        let next_id_key = Symbol::new(env, "next_action_id");
+        if !fields.contains_key(next_id_key.clone()) {
+            fields.set(next_id_key, 0u32.into_val(env));
+        }
+        let normalized: Val = fields.into_val(env);
+        Brand::try_from_val(env, &normalized).expect("invalid brand storage")
     })
 }
 
@@ -255,38 +268,46 @@ pub fn get_batch(env: &Env, brand: &Address, batch_id: &BytesN<32>) -> Option<Ba
         .storage()
         .persistent()
         .get(&DataKey::Batch(brand.clone(), batch_id.clone()))?;
-    // Independently merged batch features may be absent from older stored records.
     let mut fields = Map::<Symbol, Val>::try_from_val(env, &value).expect("invalid batch storage");
-    let metadata_key = Symbol::new(env, "metadata_cid");
-    if !fields.contains_key(metadata_key.clone()) {
-        fields.set(metadata_key, None::<BytesN<32>>.into_val(env));
-    }
-    let expiry_key = Symbol::new(env, "expires_at");
-    if !fields.contains_key(expiry_key.clone()) {
-        fields.set(expiry_key, None::<u64>.into_val(env));
-    }
-    let status_key = Symbol::new(env, "status");
-    if !fields.contains_key(status_key.clone()) {
-        fields.set(status_key, BatchStatus::Active.into_val(env));
-    }
-    let frozen_key = Symbol::new(env, "frozen");
-    if !fields.contains_key(frozen_key.clone()) {
-        fields.set(frozen_key, false.into_val(env));
-    }
-    let max_transfers_key = Symbol::new(env, "max_transfers");
-    if !fields.contains_key(max_transfers_key.clone()) {
-        fields.set(max_transfers_key, None::<u32>.into_val(env));
-    }
-    let max_claims_key = Symbol::new(env, "max_claims");
-    if !fields.contains_key(max_claims_key.clone()) {
-        fields.set(max_claims_key, None::<u32>.into_val(env));
-    }
-    let commit_reveal_key = Symbol::new(env, "require_commit_reveal");
-    if !fields.contains_key(commit_reveal_key.clone()) {
-        fields.set(commit_reveal_key, false.into_val(env));
-    }
-    let normalized: Val = fields.into_val(env);
-    let mut batch = Batch::try_from_val(env, &normalized).expect("invalid batch storage");
+    let mut batch = if fields.len() == 15 {
+        Batch::try_from_val(env, &value).expect("invalid batch storage")
+    } else {
+        // Independently merged batch features may be absent from older stored records.
+        let metadata_key = Symbol::new(env, "metadata_cid");
+        if !fields.contains_key(metadata_key.clone()) {
+            fields.set(metadata_key, None::<BytesN<32>>.into_val(env));
+        }
+        let expiry_key = Symbol::new(env, "expires_at");
+        if !fields.contains_key(expiry_key.clone()) {
+            fields.set(expiry_key, None::<u64>.into_val(env));
+        }
+        let status_key = Symbol::new(env, "status");
+        if !fields.contains_key(status_key.clone()) {
+            fields.set(status_key, BatchStatus::Active.into_val(env));
+        }
+        let frozen_key = Symbol::new(env, "frozen");
+        if !fields.contains_key(frozen_key.clone()) {
+            fields.set(frozen_key, false.into_val(env));
+        }
+        let max_transfers_key = Symbol::new(env, "max_transfers");
+        if !fields.contains_key(max_transfers_key.clone()) {
+            fields.set(max_transfers_key, None::<u32>.into_val(env));
+        }
+        let max_claims_key = Symbol::new(env, "max_claims");
+        if !fields.contains_key(max_claims_key.clone()) {
+            fields.set(max_claims_key, None::<u32>.into_val(env));
+        }
+        let commit_reveal_key = Symbol::new(env, "require_commit_reveal");
+        if !fields.contains_key(commit_reveal_key.clone()) {
+            fields.set(commit_reveal_key, false.into_val(env));
+        }
+        let policy_key = Symbol::new(env, "warranty_transfer_policy");
+        if !fields.contains_key(policy_key.clone()) {
+            fields.set(policy_key, WarrantyTransferPolicy::Full.into_val(env));
+        }
+        let normalized: Val = fields.into_val(env);
+        Batch::try_from_val(env, &normalized).expect("invalid batch storage")
+    };
     // Time advances without a transaction. Derive the effective status on every read.
     batch.status = if batch.recalled {
         BatchStatus::Recalled
@@ -426,18 +447,24 @@ pub fn get_unit(env: &Env, unit_id: &BytesN<32>) -> Option<Unit> {
         .storage()
         .persistent()
         .get(&DataKey::Unit(unit_id.clone()))?;
-    let unit = match Unit::try_from_val(env, &value) {
-        Ok(unit) => unit,
-        Err(_) => {
-            let mut fields =
-                Map::<Symbol, Val>::try_from_val(env, &value).expect("invalid unit storage");
-            let timestamp_key = Symbol::new(env, "last_transferred_at");
-            if !fields.contains_key(timestamp_key.clone()) {
-                fields.set(timestamp_key, 0u64.into_val(env));
-            }
-            let normalized: Val = fields.into_val(env);
-            Unit::try_from_val(env, &normalized).expect("invalid unit storage")
+    let mut fields = Map::<Symbol, Val>::try_from_val(env, &value).expect("invalid unit storage");
+    let unit = if fields.len() == 13 {
+        Unit::try_from_val(env, &value).expect("invalid unit storage")
+    } else {
+        let timestamp_key = Symbol::new(env, "last_transferred_at");
+        if !fields.contains_key(timestamp_key.clone()) {
+            fields.set(timestamp_key, 0u64.into_val(env));
         }
+        let hw_pubkey_key = Symbol::new(env, "hardware_pubkey");
+        if !fields.contains_key(hw_pubkey_key.clone()) {
+            fields.set(hw_pubkey_key, None::<BytesN<65>>.into_val(env));
+        }
+        let tap_counter_key = Symbol::new(env, "last_tap_counter");
+        if !fields.contains_key(tap_counter_key.clone()) {
+            fields.set(tap_counter_key, 0u32.into_val(env));
+        }
+        let normalized: Val = fields.into_val(env);
+        Unit::try_from_val(env, &normalized).expect("invalid unit storage")
     };
     Some(unit)
 }

@@ -62,7 +62,7 @@ describe("AuthService & SlidingWindowRateLimiter", () => {
     ).toThrow();
   });
 
-  it("verifies WebAuthn P-256 assertions and rejects wrong origin, RP ID, or raw fallback when disabled", () => {
+  it("verifies WebAuthn P-256 assertions and rejects wrong origin, RP ID, or raw fallback when disabled", async () => {
     const auth = new AuthService(jwtSecret, {
       appBaseUrl: "https://app.veritag.test",
       allowRawP256Fallback: false,
@@ -72,7 +72,7 @@ describe("AuthService & SlidingWindowRateLimiter", () => {
     const spkiDer = publicKey.export({ format: "der", type: "spki" });
     const publicKeyHex = extractP256UncompressedPublicKey(spkiDer).toString("hex");
 
-    const ch1 = auth.createChallenge(contractAccount);
+    const ch1 = await auth.createChallenge(contractAccount);
     const assertion = buildWebAuthnAssertion({
       privateKey,
       challengeHashHex: ch1.challengeHashHex,
@@ -80,7 +80,7 @@ describe("AuthService & SlidingWindowRateLimiter", () => {
       rpId: "app.veritag.test",
     });
 
-    const token = auth.verifyChallenge(ch1.nonce, assertion.signatureHex, 3600, {
+    const token = await auth.verifyChallenge(ch1.nonce, assertion.signatureHex, 3600, {
       publicKeyHex,
       authenticatorDataHex: assertion.authenticatorDataHex,
       clientDataJsonBase64: assertion.clientDataJsonBase64,
@@ -88,26 +88,26 @@ describe("AuthService & SlidingWindowRateLimiter", () => {
     expect(auth.verifyToken(token).sub).toBe(contractAccount);
 
     // Wrong origin rejected
-    const ch2 = auth.createChallenge(contractAccount);
+    const ch2 = await auth.createChallenge(contractAccount);
     const badOriginAssertion = buildWebAuthnAssertion({
       privateKey,
       challengeHashHex: ch2.challengeHashHex,
       origin: "https://evil.example",
       rpId: "app.veritag.test",
     });
-    expect(() =>
+    await expect(
       auth.verifyChallenge(ch2.nonce, badOriginAssertion.signatureHex, 3600, {
         publicKeyHex,
         authenticatorDataHex: badOriginAssertion.authenticatorDataHex,
         clientDataJsonBase64: badOriginAssertion.clientDataJsonBase64,
       }),
-    ).toThrow("InvalidOrigin");
+    ).rejects.toThrow("InvalidOrigin");
 
     // Raw P-256 fallback rejected when allowRawP256Fallback is false
-    const ch3 = auth.createChallenge(contractAccount);
-    expect(() =>
+    const ch3 = await auth.createChallenge(contractAccount);
+    await expect(
       auth.verifyChallenge(ch3.nonce, assertion.signatureHex, 3600, { publicKeyHex }),
-    ).toThrow();
+    ).rejects.toThrow();
   });
 
   it("rejects expired, tampered, and malformed JWTs", () => {
@@ -136,18 +136,18 @@ describe("AuthService & SlidingWindowRateLimiter", () => {
     expect(() => auth.verifyToken(`${badHeader}.${payload}.${sig}`)).toThrow();
   });
 
-  it("enforces sliding window rate limits and per-call limit overrides", () => {
+  it("enforces sliding window rate limits and per-call limit overrides", async () => {
     const limiter = new SlidingWindowRateLimiter(2, 10_000);
-    expect(limiter.check("k1", 1_000).allowed).toBe(true);
-    expect(limiter.check("k1", 2_000).allowed).toBe(true);
-    const blocked = limiter.check("k1", 3_000);
+    expect((await limiter.check("k1", 1_000)).allowed).toBe(true);
+    expect((await limiter.check("k1", 2_000)).allowed).toBe(true);
+    const blocked = await limiter.check("k1", 3_000);
     expect(blocked.allowed).toBe(false);
     expect(blocked.remaining).toBe(0);
 
     // After window slides past 1_000
-    expect(limiter.check("k1", 11_500).allowed).toBe(true);
+    expect((await limiter.check("k1", 11_500)).allowed).toBe(true);
 
     // Override limit to 5
-    expect(limiter.check("k2", 1_000, 5).limit).toBe(5);
+    expect((await limiter.check("k2", 1_000, 5)).limit).toBe(5);
   });
 });

@@ -232,6 +232,8 @@ export type DecodedRegistryEvent =
       brand: string;
       batchId: string;
       reasonHash: string;
+      severity?: number;
+      noticeHash?: string;
     }
   | {
       type: "batch_frozen";

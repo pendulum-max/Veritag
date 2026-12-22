@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { base64UrlDecode, base64UrlEncode } from "@veritag/sdk";
-import { Keypair, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Keypair, TransactionBuilder, type xdr } from "@stellar/stellar-sdk";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import axe from "axe-core";
 import React from "react";
@@ -11,9 +11,12 @@ import {
 } from "../lib/certificate-generator.js";
 import {
   attachWebAuthnAssertionToXdr,
+  authenticateExistingPasskey,
   registerPasskeySmartWallet,
   signWithPasskeyAssertion,
 } from "../lib/passkey.js";
+import { encodeBase64Bytes, encodeUtf8Base64 } from "../components/ClaimResolutionModal.js";
+import { TransferCountdownCard } from "../components/TransferCountdownCard.js";
 
 const routerPushMock = vi.fn();
 vi.mock("next/navigation", () => ({
@@ -726,12 +729,27 @@ describe("#307 Passkey allowCredentials & assertion attachment", () => {
     const parsedTx = TransactionBuilder.fromXDR(signedXdr, PUBLIC_CONFIG.networkPassphrase);
     expect(parsedTx.signatures).toHaveLength(1);
 
-    const invokeOp = parsedTx.toEnvelope().v1().tx().operations()[0]?.body().invokeHostFunctionOp();
-    const authEntries = invokeOp?.auth() ?? [];
+    const envelope = parsedTx.toEnvelope();
+    if (envelope.type !== "envelopeTypeTx") throw new Error("Expected v1 envelope");
+    const firstOpBody = envelope.v1.tx.operations[0]?.body;
+    if (!firstOpBody || firstOpBody.type !== "invokeHostFunction") {
+      throw new Error("Expected invokeHostFunction op");
+    }
+    const invokeOp = firstOpBody.invokeHostFunctionOp;
+    const authEntries = invokeOp.auth ?? [];
     expect(authEntries).toHaveLength(1);
-    const sigVal = authEntries[0]?.credentials().address().signature();
-    const mapEntries = sigVal?.map() ?? [];
-    const keys = mapEntries.map((e) => e.key().sym().toString());
+    const creds = authEntries[0]!.credentials;
+    if (creds.type !== "sorobanCredentialsAddress") {
+      throw new Error("Expected address credentials");
+    }
+    const sigVal = creds.address.signature;
+    if (sigVal.type !== "scvMap") {
+      throw new Error("Expected scvMap signature");
+    }
+    const mapEntries = sigVal.map ?? [];
+    const keys = mapEntries.map((e: xdr.ScMapEntry) =>
+      e.key.type === "scvSymbol" ? e.key.sym.toString() : "",
+    );
     expect(keys).toEqual([
       "authenticator_data",
       "client_data_json",
@@ -830,11 +848,12 @@ describe("#319 Software QR decoding fallback", () => {
     });
 
     render(React.createElement(QrScanner));
-    fireEvent.click(screen.getByRole("button", { name: "Open camera QR scanner" }));
-
     await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Open camera QR scanner" }));
       await Promise.resolve();
-      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
     });
 
     expect(screen.getByText("Software QR fallback active")).toBeTruthy();
@@ -1092,7 +1111,7 @@ describe("#302 TransferCountdownCard deep-link & cancellation", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Share Link" }));
     await waitFor(() => expect(written.length).toBe(1));
-    const parsed = new URL(written[0]);
+    const parsed = new URL(written[0]!);
     expect(parsed.pathname).toBe("/owner");
     expect(parsed.searchParams.get("redeem")).toBe("XFER-AB12-987654");
     expect(parsed.searchParams.get("unitId")).toBe("unit-abc-123");

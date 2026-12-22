@@ -18,6 +18,7 @@ const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
 const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
 pub const MAX_CREDENTIAL_ID_LEN: u32 = 1024;
 pub const MAX_PASSKEYS: u32 = 16;
+pub const MAX_CLIENT_DATA_JSON_LEN: usize = 4096;
 
 const B64URL_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -41,6 +42,11 @@ pub enum AccountError {
     InvalidRpIdHash = 13,
     SignCountNotIncreasing = 14,
     UserNotVerified = 15,
+    InvalidRecoverySigner = 16,
+    RecoveryAlreadyPending = 17,
+    InvalidRecoveryDelay = 18,
+    RecoveryNotPending = 19,
+    RecoveryDelayNotElapsed = 20,
 }
 
 #[contractevent]
@@ -184,6 +190,11 @@ fn top_level_json_string_field_matches_once(
         let Some((key_start, key_end)) = parse_json_string(client_data_json, index) else {
             return false;
         };
+        for pos in key_start..key_end {
+            if client_data_json.get(pos) == Some(b'\\') {
+                return false;
+            }
+        }
         index = skip_json_whitespace(client_data_json, key_end + 1);
         if client_data_json.get(index) != Some(b':') {
             return false;
@@ -257,6 +268,9 @@ fn contains_client_data_type(client_data_json: &Bytes) -> bool {
 }
 
 fn contains_challenge_field(client_data_json: &Bytes, expected_b64: &[u8; 43]) -> bool {
+    if client_data_json.len() as usize > MAX_CLIENT_DATA_JSON_LEN {
+        return false;
+    }
     top_level_json_string_field_matches_once(client_data_json, b"challenge", expected_b64)
 }
 
@@ -280,7 +294,7 @@ impl PasskeyAccountContract {
             .set(&DataKey::Passkey(credential_id.clone()), &public_key);
         env.storage()
             .instance()
-            .set(&DataKey::SignCount(credential_id), &0u32);
+            .set(&DataKey::SignCount(credential_id.clone()), &0u32);
         env.storage().instance().set(&DataKey::PasskeyCount, &1u32);
         env.storage().instance().set(&DataKey::Nonce, &0u64);
         env.storage()
@@ -335,7 +349,7 @@ impl PasskeyAccountContract {
         env.storage().instance().set(&key, &public_key);
         env.storage()
             .instance()
-            .set(&DataKey::SignCount(credential_id), &0u32);
+            .set(&DataKey::SignCount(credential_id.clone()), &0u32);
         env.storage()
             .instance()
             .set(&DataKey::PasskeyCount, &next_count);
@@ -368,7 +382,7 @@ impl PasskeyAccountContract {
         env.storage().instance().remove(&key);
         env.storage()
             .instance()
-            .remove(&DataKey::SignCount(credential_id));
+            .remove(&DataKey::SignCount(credential_id.clone()));
         env.storage()
             .instance()
             .set(&DataKey::PasskeyCount, &count.saturating_sub(1));

@@ -7,6 +7,7 @@ import { PasskeyOnboardingModal } from "@/components/PasskeyOnboardingModal";
 import { TableSkeleton } from "@/components/TableSkeleton";
 import { TransferCountdownCard } from "@/components/TransferCountdownCard";
 import { WarrantyCertificate } from "@/components/WarrantyCertificate";
+import { WarrantyClaimForm } from "@/components/WarrantyClaimForm";
 import { useI18n } from "@/lib/i18n";
 import { PUBLIC_CONFIG } from "@/lib/stellar";
 import type { BackupPasskeyCredential } from "@/lib/passkey";
@@ -288,8 +289,8 @@ function OwnerPortalContent() {
     <div className="mx-auto max-w-5xl px-4 py-10 space-y-8 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">{t("ownership.portalTitle")}</h1>
-          <p className="text-sm text-slate-600">{t("ownership.portalSubtitle")}</p>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">{t("ownership.portalTitle")}</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">{t("ownership.portalSubtitle")}</p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -326,7 +327,7 @@ function OwnerPortalContent() {
       )}
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2 space-y-4">
+        <div className="min-w-0 lg:col-span-2 space-y-4">
           {isLoading ? (
             <>
               <MetricCardSkeleton count={2} />
@@ -339,10 +340,10 @@ function OwnerPortalContent() {
               className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <span className="text-xs font-semibold text-blue-600 dark:text-blue-400">{item.brandDomain}</span>
                   <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">{item.model}</h2>
-                  <p className="font-mono text-xs text-slate-600 dark:text-slate-400">Unit ID: {item.unitId}</p>
+                  <p className="break-all font-mono text-xs text-slate-600 dark:text-slate-400">Unit ID: {item.unitId}</p>
                 </div>
                 <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-semibold text-emerald-800">
                   {t("ownership.daysWarrantyLeft", { days: item.warrantyDaysRemaining })}
@@ -364,53 +365,41 @@ function OwnerPortalContent() {
                 >
                   {t("ownership.downloadCertificate")}
                 </button>
-                <div className="flex gap-2 sm:col-span-2">
-                  <input
-                    type="text"
-                    placeholder={t("ownership.serviceCenterPlaceholder")}
-                    value={serviceCenterAddr}
-                    onChange={(e) => setServiceCenterAddr(e.target.value)}
-                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => void handleFileClaim(item.unitId)}
-                    className="shrink-0 rounded-xl bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-700 dark:hover:bg-blue-500"
-                  >
-                    {t("ownership.fileClaim")}
-                  </button>
-                </div>
               </div>
 
-              {transferOffers[item.unitId] && (
-                <TransferCountdownCard
-                  unitId={item.unitId}
-                  transferCode={transferOffers[item.unitId].code}
-                  expiresAt={transferOffers[item.unitId].expiresAt}
-                  onExpired={() =>
-                    setTransferOffers((prev) => {
-                      const next = { ...prev };
-                      delete next[item.unitId];
-                      return next;
-                    })
-                  }
-                  onCancel={() => handleCancelTransferOffer(item.unitId)}
-                />
-              )}
+              {(() => {
+                const offer = transferOffers[item.unitId];
+                if (!offer) return null;
+                return (
+                  <TransferCountdownCard
+                    unitId={item.unitId}
+                    transferCode={offer.code}
+                    expiresAt={offer.expiresAt}
+                    onExpired={() =>
+                      setTransferOffers((prev) => {
+                        const next = { ...prev };
+                        delete next[item.unitId];
+                        return next;
+                      })
+                    }
+                    onCancel={() => handleCancelTransferOffer(item.unitId)}
+                  />
+                );
+              })()}
             </div>
           ))
           )}
         </div>
 
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
           <form
             onSubmit={handleRedeemSubmit}
             className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 h-fit dark:border-slate-800 dark:bg-slate-900"
           >
-            <h2 className="text-base font-bold text-slate-900">{t("ownership.redeemTitle")}</h2>
-            <p className="text-xs text-slate-500">{t("ownership.redeemSubtitle")}</p>
+            <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">{t("ownership.redeemTitle")}</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">{t("ownership.redeemSubtitle")}</p>
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600">
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
                 {t("ownership.unitIdLabel")}
               </label>
               <input
@@ -423,7 +412,7 @@ function OwnerPortalContent() {
               />
             </div>
             <div>
-              <label className="block text-xs font-semibold uppercase text-slate-600">
+              <label className="block text-xs font-semibold uppercase text-slate-600 dark:text-slate-300">
                 {t("ownership.transferCodeInputLabel")}
               </label>
               <input
@@ -446,17 +435,17 @@ function OwnerPortalContent() {
           {session?.walletType === "passkey" && (
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900">
               <div>
-                <h2 className="text-base font-bold text-slate-900">Manage Recovery Passkeys</h2>
-                <p className="text-xs text-slate-500">
+                <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">Manage Recovery Passkeys</h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   Register a backup passkey signer (<span className="font-mono">add_signer</span>)
                   so you never lose access to your smart wallet if your primary device is lost.
                 </p>
               </div>
 
               {session.credentialId && (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs">
-                  <div className="font-semibold text-emerald-900">Primary Passkey</div>
-                  <div className="truncate font-mono text-[11px] text-emerald-700">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs dark:border-emerald-800 dark:bg-emerald-950/60">
+                  <div className="font-semibold text-emerald-900 dark:text-emerald-200">Primary Passkey</div>
+                  <div className="truncate font-mono text-[11px] text-emerald-700 dark:text-emerald-300">
                     {session.credentialId}
                   </div>
                 </div>
@@ -467,18 +456,18 @@ function OwnerPortalContent() {
                   {backupPasskeys.map((bp) => (
                     <li
                       key={bp.credentialId}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                      className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-800"
                     >
                       <div className="min-w-0">
-                        <div className="font-semibold text-slate-800">{bp.label}</div>
-                        <div className="truncate font-mono text-[11px] text-slate-500">
+                        <div className="font-semibold text-slate-800 dark:text-slate-100">{bp.label}</div>
+                        <div className="truncate font-mono text-[11px] text-slate-500 dark:text-slate-400">
                           {bp.credentialId}
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => void handleRemoveBackupPasskey(bp.credentialId)}
-                        className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                        className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-950/60"
                       >
                         Remove
                       </button>
@@ -493,12 +482,12 @@ function OwnerPortalContent() {
                   value={backupLabel}
                   onChange={(e) => setBackupLabel(e.target.value)}
                   placeholder="Backup passkey label"
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
                 />
                 <button
                   type="button"
                   onClick={() => void handleAddBackupPasskey()}
-                  className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
                 >
                   Add Backup Passkey
                 </button>

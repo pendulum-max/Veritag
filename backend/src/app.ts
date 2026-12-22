@@ -6,6 +6,7 @@ import { InMemoryRepository, type Repository } from "./db/repository.js";
 import { createV1Router } from "./routes/api.js";
 import { registerOpenApiRoutes } from "./routes/openapi.js";
 import { AuthService, SlidingWindowRateLimiter } from "./services/auth.js";
+import { BatchJobQueue, BatchProcessingQueueConfig } from "./services/batch-queue.js";
 import { createRequestLogger } from "./services/logger.js";
 import { MetricsRegistry } from "./services/metrics.js";
 import {
@@ -26,6 +27,7 @@ export interface CreateAppOptions {
   relayer?: RelayerService;
   sorobanTx?: SorobanTransactionService;
   ttlWorker?: TtlMaintenanceWorker;
+  batchQueue?: BatchJobQueue;
   metrics?: MetricsRegistry;
   checkSorobanHealth?: boolean;
   tomlFetch?: typeof fetch;
@@ -61,6 +63,9 @@ export function createApp(options: CreateAppOptions = {}): Hono {
   const metrics = options.metrics ?? new MetricsRegistry();
   const ttlWorker =
     options.ttlWorker ?? new TtlMaintenanceWorker({ config, repo, sorobanTx, metrics });
+  const batchQueue =
+    options.batchQueue ??
+    new BatchJobQueue({ repo, queueConfig: new BatchProcessingQueueConfig() });
 
   const app = new Hono();
 
@@ -206,6 +211,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       relayer,
       sorobanTx,
       ttlWorker,
+      batchQueue,
       metrics,
       tomlFetch: options.tomlFetch,
       tomlDnsLookup: options.tomlDnsLookup,

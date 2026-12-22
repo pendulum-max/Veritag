@@ -16,6 +16,9 @@ pub const TRANSFER_COOLDOWN_SECONDS: u64 = 24 * 60 * 60;
 /// Maximum lifetime of a pending brand governance proposal (7 days).
 pub const BRAND_ACTION_EXPIRY_SECS: u64 = 7 * 24 * 60 * 60;
 
+/// Maximum number of custody checkpoints allowed per batch.
+pub const MAX_CUSTODY_CHECKPOINTS: u32 = 64;
+
 #[contracterror]
 #[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
 #[repr(u32)]
@@ -49,6 +52,17 @@ pub enum RegistryError {
     TransferLimitReached = 27,
     TransferCooldownActive = 28,
     ContractPaused = 29,
+    BrandActionCancelled = 30,
+    BrandActionExpired = 31,
+    CheckpointLimitReached = 32,
+    CommitmentAlreadyExists = 33,
+    CommitmentNotFound = 34,
+    CommitRevealTooEarly = 35,
+    CommitmentExpired = 36,
+    CommitRevealRequired = 37,
+    InvalidHardwareAttestation = 38,
+    ClaimAlreadyPending = 39,
+    HardwareCounterReplay = 40,
 }
 
 #[contracttype]
@@ -89,6 +103,22 @@ pub enum BrandAction {
     UpdateServiceCenterTier(Address, u32),
     ConfigureAdmins(BrandAdminConfig),
     SetBatchMaxClaims(BytesN<32>, Option<u32>),
+    CommitBatch(
+        BytesN<32>,
+        BytesN<32>,
+        u32,
+        BytesN<32>,
+        u64,
+        Option<u64>,
+        Option<BytesN<32>>,
+    ),
+    SetMaxTransfers(BytesN<32>, Option<u32>),
+    ExtendWarranty(BytesN<32>, u32),
+    FlagUnit(BytesN<32>, BytesN<32>),
+    UnflagUnit(BytesN<32>, BytesN<32>),
+    AmendRecall(BytesN<32>, u32, BytesN<32>),
+    UpdateBatchMetadata(BytesN<32>, Option<BytesN<32>>),
+    RetireUnit(BytesN<32>, u32, BytesN<32>),
 }
 
 #[contracttype]

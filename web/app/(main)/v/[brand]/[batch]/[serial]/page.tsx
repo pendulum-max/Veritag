@@ -63,7 +63,7 @@ export default async function PublicVerifyPage({ params }: VerifyPageProps) {
       )}
 
       <section aria-label="Product and Manufacturer Details" className="grid gap-4 sm:grid-cols-2">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
             Manufacturer
           </div>
@@ -82,14 +82,14 @@ export default async function PublicVerifyPage({ params }: VerifyPageProps) {
           </p>
         </div>
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <div className="min-w-0 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900">
           <div className="text-xs font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-400">
             Scan Telemetry &amp; Serial
           </div>
           <div className="mt-2 text-base font-bold font-mono text-slate-900 dark:text-slate-100">
             {serial}
           </div>
-          <div className="mt-2 flex items-center justify-between text-xs text-slate-600 dark:text-slate-300">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
             <span>Public Scans: {summary.scanCount}</span>
             <span>
               Warranty Term: {summary.batch ? `${summary.batch.warrantyMonths} months` : "N/A"}
@@ -103,7 +103,7 @@ export default async function PublicVerifyPage({ params }: VerifyPageProps) {
           aria-labelledby="provenance-heading"
           className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 dark:border-slate-800 dark:bg-slate-900"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h2
               id="provenance-heading"
               className="text-lg font-semibold text-slate-900 dark:text-slate-100"

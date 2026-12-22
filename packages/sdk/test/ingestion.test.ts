@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectDelimiter, parseBatchIngestion } from "../src/index.js";
+import { VeritagError, detectDelimiter, parseBatchIngestion } from "../src/index.js";
 
 describe("detectDelimiter", () => {
   it("returns tab when tab count exceeds comma count", () => {
@@ -43,8 +43,8 @@ describe("parseBatchIngestion", () => {
   });
 
   it("throws on malformed JSON input", () => {
-    expect(() => parseBatchIngestion("[{broken")).toThrow(SyntaxError);
-    expect(() => parseBatchIngestion("{broken")).toThrow(SyntaxError);
+    expect(() => parseBatchIngestion("[{broken")).toThrow(VeritagError);
+    expect(() => parseBatchIngestion("{broken")).toThrow(VeritagError);
   });
 
   it("parses CSV with standard and reordered headers", () => {

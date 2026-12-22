@@ -369,6 +369,7 @@ export interface Repository {
 
   saveFileMetadata(file: FileMetadataRecord): Promise<void>;
   getFileMetadata(hash: string): Promise<FileMetadataRecord | null>;
+  deleteFileMetadata(hash: string): Promise<void>;
 
   upsertPasskeyWallet(wallet: PasskeyWalletRecord): Promise<void>;
   getPasskeyWallet(credentialId: string): Promise<PasskeyWalletRecord | null>;
@@ -654,6 +655,10 @@ export class InMemoryRepository implements Repository {
     return this.files.get(hash) ?? null;
   }
 
+  async deleteFileMetadata(hash: string): Promise<void> {
+    this.files.delete(hash);
+  }
+
   async upsertPasskeyWallet(wallet: PasskeyWalletRecord): Promise<void> {
     this.passkeyWallets.set(wallet.credentialId, { ...wallet });
   }
@@ -869,6 +874,11 @@ export class JsonFileRepository extends InMemoryRepository {
 
   override async saveFileMetadata(file: FileMetadataRecord): Promise<void> {
     await super.saveFileMetadata(file);
+    this.flushToDisk();
+  }
+
+  override async deleteFileMetadata(hash: string): Promise<void> {
+    await super.deleteFileMetadata(hash);
     this.flushToDisk();
   }
 
@@ -1640,6 +1650,10 @@ export class PostgresRepository implements Repository {
       storageKey: String(row.storage_key),
       createdAt: new Date(String(row.created_at)).toISOString(),
     };
+  }
+
+  async deleteFileMetadata(hash: string): Promise<void> {
+    await this.pool.query(`DELETE FROM files WHERE hash = $1`, [hash]);
   }
 
   async upsertPasskeyWallet(wallet: PasskeyWalletRecord): Promise<void> {

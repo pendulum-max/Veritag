@@ -12,7 +12,7 @@ const DEFAULT_ROLES = [
   "CONSUMER_2",
 ];
 
-const FRIENDBOT_URL = "https://friendbot.stellar.org";
+const DEFAULT_FRIENDBOT_URL = "https://friendbot.stellar.org";
 const HORIZON_TESTNET_URL = process.env.HORIZON_URL ?? "https://horizon-testnet.stellar.org";
 const DEFAULT_OUTPUT_FILE = ".env.test";
 
@@ -22,6 +22,8 @@ interface CliOptions {
   seedPrefix: string;
   outFile: string;
   maxRetries: number;
+  showSecrets: boolean;
+  friendbotUrl: string;
 }
 
 interface FundedAccount {
@@ -31,7 +33,7 @@ interface FundedAccount {
   xlmBalance: string;
 }
 
-function normalizeRole(role: string): string {
+export function normalizeRole(role: string): string {
   return role
     .trim()
     .toUpperCase()
@@ -39,13 +41,15 @@ function normalizeRole(role: string): string {
     .replace(/^_+|_+$/g, "");
 }
 
-function parseArgs(argv: string[]): CliOptions {
+export function parseArgs(argv: string[]): CliOptions {
   let count: number | null = null;
   let rolesArg: string | null = null;
   let deterministic = false;
   let seedPrefix = "veritag-testnet-seed";
   let outFile = DEFAULT_OUTPUT_FILE;
   let maxRetries = 5;
+  let showSecrets = false;
+  let friendbotUrl = process.env.FRIENDBOT_URL ?? DEFAULT_FRIENDBOT_URL;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -62,17 +66,23 @@ function parseArgs(argv: string[]): CliOptions {
       outFile = argv[++i]!;
     } else if (arg === "--retries" && argv[i + 1]) {
       maxRetries = Number.parseInt(argv[++i]!, 10);
+    } else if (arg === "--show-secrets") {
+      showSecrets = true;
+    } else if (arg === "--friendbot-url" && argv[i + 1]) {
+      friendbotUrl = argv[++i]!;
     } else if (arg === "--help" || arg === "-h") {
       console.log(`Usage: tsx scripts/fund-testnet-accounts.ts [options]
 
 Options:
-  --count <n>          Number of generic accounts to generate (ACCOUNT_1..ACCOUNT_N)
-  --roles <a,b,c>      Comma-separated list of role names
-                       (default: ${DEFAULT_ROLES.join(",")})
-  --deterministic      Derive deterministic keypairs from --seed
-  --seed <string>      Seed prefix for deterministic derivation (implies --deterministic)
-  --out <path>         Output .env file path (default: ${DEFAULT_OUTPUT_FILE})
-  --retries <n>        Max Friendbot retry attempts per account (default: 5)
+  --count <n>           Number of generic accounts to generate (ACCOUNT_1..ACCOUNT_N)
+  --roles <a,b,c>       Comma-separated list of role names
+                        (default: ${DEFAULT_ROLES.join(",")})
+  --deterministic       Derive deterministic keypairs from --seed
+  --seed <string>       Seed prefix for deterministic derivation (implies --deterministic)
+  --out <path>          Output .env file path (default: ${DEFAULT_OUTPUT_FILE})
+  --retries <n>         Max Friendbot retry attempts per account (default: 5)
+  --show-secrets        Print secret keys in plaintext (default: masked)
+  --friendbot-url <url> Friendbot base URL (default: $FRIENDBOT_URL or ${DEFAULT_FRIENDBOT_URL})
 `);
       process.exit(0);
     }
@@ -95,10 +105,10 @@ Options:
     throw new Error("At least one account role must be specified.");
   }
 
-  return { roles, deterministic, seedPrefix, outFile, maxRetries };
+  return { roles, deterministic, seedPrefix, outFile, maxRetries, showSecrets, friendbotUrl };
 }
 
-function createKeypairForRole(role: string, deterministic: boolean, seedPrefix: string): Keypair {
+export function createKeypairForRole(role: string, deterministic: boolean, seedPrefix: string): Keypair {
   if (!deterministic) {
     return Keypair.random();
   }
@@ -110,30 +120,44 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
-async function fundViaFriendbot(publicKey: string, maxRetries: number): Promise<void> {
-  const url = `${FRIENDBOT_URL}?addr=${encodeURIComponent(publicKey)}`;
+export async function fundViaFriendbot(publicKey: string, maxRetries: number, friendbotUrl: string): Promise<void> {
+  const url = `${friendbotUrl}?addr=${encodeURIComponent(publicKey)}`;
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    let response: Response;
     try {
-      const response = await fetch(url);
-      if (response.ok) {
-        return;
-      }
-
-      const body = await response.text();
-      // Horizon/Friendbot returns 400 if account is already funded
-      if (response.status === 400 && body.toLowerCase().includes("createaccountalreadyexist")) {
-        return;
-      }
-
-      const retryable = response.status === 429 || response.status >= 500;
-      if (!retryable || attempt === maxRetries) {
-        throw new Error(`Friendbot HTTP ${response.status}: ${body}`);
-      }
+      response = await fetch(url);
     } catch (err) {
+      // Network-level error; retry unless exhausted
       if (attempt === maxRetries) {
         throw err;
       }
+      const backoffMs = Math.min(1000 * 2 ** (attempt - 1), 16_000);
+      console.warn(
+        `  Friendbot attempt ${attempt}/${maxRetries} failed for ${publicKey}; retrying in ${backoffMs}ms...`,
+      );
+      await sleep(backoffMs);
+      continue;
+    }
+
+    if (response.ok) {
+      return;
+    }
+
+    const body = await response.text();
+    // Horizon/Friendbot returns 400 if account is already funded
+    if (response.status === 400 && body.toLowerCase().includes("createaccountalreadyexist")) {
+      return;
+    }
+
+    const retryable = response.status === 429 || response.status >= 500;
+    if (!retryable) {
+      // Non-retryable 4xx — fail immediately without entering the backoff loop
+      throw new Error(`Friendbot HTTP ${response.status}: ${body}`);
+    }
+
+    if (attempt === maxRetries) {
+      throw new Error(`Friendbot HTTP ${response.status}: ${body}`);
     }
 
     const backoffMs = Math.min(1000 * 2 ** (attempt - 1), 16_000);
@@ -161,7 +185,14 @@ async function verifyTestnetBalance(publicKey: string): Promise<string> {
   return nativeBalance;
 }
 
-function formatEnvFile(accounts: FundedAccount[], deterministic: boolean): string {
+export function maskSecretKey(secret: string): string {
+  if (secret.length <= 8) {
+    return "S***...***";
+  }
+  return `${secret.slice(0, 4)}***...***`;
+}
+
+export function formatEnvFile(accounts: FundedAccount[], deterministic: boolean): string {
   const lines: string[] = [
     "# Generated by scripts/fund-testnet-accounts.ts",
     `# Generated at: ${new Date().toISOString()}`,
@@ -195,7 +226,7 @@ async function main(): Promise<void> {
     const secretKey = keypair.secret();
 
     console.log(`- ${role}: ${publicKey}`);
-    await fundViaFriendbot(publicKey, options.maxRetries);
+    await fundViaFriendbot(publicKey, options.maxRetries, options.friendbotUrl);
     const xlmBalance = await verifyTestnetBalance(publicKey);
     console.log(`  Funded & verified (${xlmBalance} XLM)`);
 
@@ -208,8 +239,20 @@ async function main(): Promise<void> {
 
   console.log("");
   console.log(`Wrote ${funded.length} funded account(s) to ${options.outFile}`);
-  console.log("--- .env preview ---");
-  console.log(envContent.trimEnd());
+
+  if (options.showSecrets) {
+    console.log("--- .env preview ---");
+    console.log(envContent.trimEnd());
+  } else {
+    const maskedContent = funded.reduce((acc, account) => {
+      return acc.replace(
+        `TESTNET_${account.role}_SECRET_KEY=${account.secretKey}`,
+        `TESTNET_${account.role}_SECRET_KEY=${maskSecretKey(account.secretKey)}`,
+      );
+    }, envContent);
+    console.log("--- .env preview (use --show-secrets to reveal keys) ---");
+    console.log(maskedContent.trimEnd());
+  }
 }
 
 main().catch((err: unknown) => {

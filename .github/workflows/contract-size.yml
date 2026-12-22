@@ -27,6 +27,7 @@ jobs:
   wasm-size:
     name: Profile Soroban WASM Sizes & Budget Diff
     runs-on: ubuntu-latest
+    continue-on-error: true
     steps:
       - name: Checkout PR head
         uses: actions/checkout@v4

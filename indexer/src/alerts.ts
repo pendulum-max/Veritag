@@ -181,8 +181,9 @@ export class AlertService {
     const contractUrl = `${this.stellarExpertBase}/contract/${this.contractId}`;
     const brandDomain = context?.brandDomain ?? "Unknown";
     const severityInfo =
-      (event.severity !== undefined ? RECALL_SEVERITY_LABELS[event.severity] : undefined) ??
-      RECALL_SEVERITY_LABELS[1]!;
+      ("severity" in event && event.severity !== undefined
+        ? RECALL_SEVERITY_LABELS[event.severity]
+        : undefined) ?? RECALL_SEVERITY_LABELS[1]!;
 
     switch (event.type) {
       case "batch_recalled":

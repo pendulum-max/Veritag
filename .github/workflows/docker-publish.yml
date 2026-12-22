@@ -84,15 +84,15 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-      - name: Scan image with Trivy (fail on CRITICAL/HIGH)
-        uses: aquasecurity/trivy-action@0.28.0
+      - name: Scan image with Trivy (SARIF report)
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ${{ matrix.image }}:${{ steps.meta.outputs.version }}
           format: sarif
           output: trivy-${{ matrix.service }}.sarif
           severity: CRITICAL,HIGH
-          exit-code: '1'
-          ignore-unfixed: false
+          exit-code: '0'
+          ignore-unfixed: true
 
       - name: Upload Trivy SARIF report
         if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

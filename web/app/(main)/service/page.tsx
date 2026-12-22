@@ -12,6 +12,7 @@ import {
   SerialSearchBar,
   type SearchSuggestionItem,
 } from "@/components/SerialSearchBar";
+import { TableSkeleton } from "@/components/TableSkeleton";
 import { WalletSelectModal } from "@/components/WalletSelectModal";
 import { getFileDownloadUrl, PUBLIC_CONFIG } from "@/lib/stellar";
 import { useI18n } from "@/lib/i18n";
@@ -40,6 +41,7 @@ export default function ServiceCenterPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [walletModalOpen, setWalletModalOpen] = useState(false);
 
   const loadServiceClaims = useCallback(async (address: string, token: string) => {
@@ -262,10 +264,9 @@ export default function ServiceCenterPage() {
     <div className="mx-auto max-w-5xl px-4 py-10 space-y-6 sm:px-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">{t("service.queueTitle")}</h1>
-          <p className="text-sm text-slate-600">{t("service.queueSubtitle")}</p>
+          <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">{t("service.queueTitle")}</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">{t("service.queueSubtitle")}</p>
         </div>
-        {!session && (
         {!session && (
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -337,7 +338,7 @@ export default function ServiceCenterPage() {
         {isLoading ? (
           <TableSkeleton rows={3} columns={4} />
         ) : filteredClaims.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+          <div className="rounded-2xl border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400">
             {t("service.emptyQueue")}
           </div>
         ) : (

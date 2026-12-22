@@ -1095,126 +1095,6 @@ const openapiSpec = {
       },
     },
 
-    "/v1/units/{unitId}/provenance": {
-      get: {
-        tags: ["Units"],
-        summary: "Get unit provenance graph (nodes and edges)",
-        description:
-          "Returns `{ unitId, nodes, edges }` representing activation, transfers, and retirement. Owner addresses are anonymized for unauthenticated public callers.",
-        parameters: [
-          { name: "unitId", in: "path", required: true, schema: { type: "string", minLength: 64, maxLength: 64 } },
-        ],
-        responses: {
-          "200": {
-            description: "Provenance graph",
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    unitId: { type: "string" },
-                    nodes: {
-                      type: "array",
-                      items: {
-                        type: "object",
-                        properties: {
-                          id: { type: "string" },
-                          label: { type: "string" },
-                        },
-                      },
-                    },
-                    edges: {
-                      type: "array",
-                      items: { type: "object" },
-                    },
-                  },
-                },
-              },
-            },
-          },
-          "404": { description: "UnitNotFound" },
-        },
-      },
-    },
-
-    "/v1/owners/{owner}/units": {
-      get: {
-        tags: ["Units"],
-        summary: "List units owned by an account (paginated)",
-        security: [{ BearerAuth: [] }],
-        parameters: [
-          { name: "owner", in: "path", required: true, schema: { type: "string" } },
-          { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
-          { name: "offset", in: "query", required: false, schema: { type: "integer", minimum: 0, default: 0 } },
-          { name: "cursor", in: "query", required: false, schema: { type: "string" } },
-          { name: "status", in: "query", required: false, schema: { type: "string", enum: ["Active", "Flagged", "Recalled", "Retired"] } },
-        ],
-        responses: {
-          "200": {
-            description: "Paginated list of owner units",
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    units: { type: "array", items: { $ref: "#/components/schemas/Unit" } },
-                    items: { type: "array", items: { $ref: "#/components/schemas/Unit" } },
-                    total: { type: "integer" },
-                    limit: { type: "integer" },
-                    offset: { type: "integer" },
-                    hasMore: { type: "boolean" },
-                    nextCursor: { type: "string", nullable: true },
-                  },
-                },
-              },
-            },
-          },
-          "400": { description: "InvalidStatusFilter" },
-          "401": { description: "Unauthorized" },
-          "403": { description: "Forbidden" },
-        },
-      },
-    },
-
-    "/v1/service-centers/{address}/claims": {
-      get: {
-        tags: ["Claims"],
-        summary: "List warranty claims assigned to a service center (paginated)",
-        security: [{ BearerAuth: [] }],
-        parameters: [
-          { name: "address", in: "path", required: true, schema: { type: "string" } },
-          { name: "limit", in: "query", required: false, schema: { type: "integer", minimum: 1, maximum: 100, default: 50 } },
-          { name: "offset", in: "query", required: false, schema: { type: "integer", minimum: 0, default: 0 } },
-          { name: "cursor", in: "query", required: false, schema: { type: "string" } },
-          { name: "outcome", in: "query", required: false, schema: { type: "string", enum: ["Pending", "Approved", "Rejected", "Repaired", "Replaced"] } },
-        ],
-        responses: {
-          "200": {
-            description: "Paginated list of service center claims",
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    claims: { type: "array", items: { $ref: "#/components/schemas/Claim" } },
-                    items: { type: "array", items: { $ref: "#/components/schemas/Claim" } },
-                    total: { type: "integer" },
-                    limit: { type: "integer" },
-                    offset: { type: "integer" },
-                    hasMore: { type: "boolean" },
-                    nextCursor: { type: "string", nullable: true },
-                  },
-                },
-              },
-            },
-          },
-          "400": { description: "InvalidOutcomeFilter" },
-          "401": { description: "Unauthorized" },
-          "403": { description: "Forbidden" },
-        },
-      },
-    },
-
     "/v1/transfer/redeem": {
       post: {
         tags: ["Units"],
@@ -1248,34 +1128,6 @@ const openapiSpec = {
     // ------------------------------------------------------------------
     // Claims
     // ------------------------------------------------------------------
-    "/v1/service-centers/{address}/claims": {
-      get: {
-        tags: ["Claims"],
-        summary: "List claims assigned to a service center",
-        security: [{ BearerAuth: [] }],
-        parameters: [
-          { name: "address", in: "path", required: true, schema: { type: "string", minLength: 56 } },
-        ],
-        responses: {
-          "200": {
-            description: "Claims for the service center",
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    claims: { type: "array", items: { $ref: "#/components/schemas/Claim" } },
-                  },
-                },
-              },
-            },
-          },
-          "401": { description: "Unauthorized" },
-          "403": { description: "Forbidden" },
-        },
-      },
-    },
-
     "/v1/claims": {
       post: {
         tags: ["Claims"],
@@ -1536,6 +1388,34 @@ const openapiSpec = {
                     contractId: { type: "string" },
                   },
                 },
+              },
+            },
+          },
+        },
+      },
+    },
+
+    "/health/ready": {
+      get: {
+        tags: [],
+        summary: "Readiness probe",
+        responses: {
+          "200": { description: "Service is ready" },
+          "503": { description: "Service is not ready" },
+        },
+      },
+    },
+
+    "/metrics": {
+      get: {
+        tags: [],
+        summary: "Prometheus metrics",
+        responses: {
+          "200": {
+            description: "Prometheus text exposition format",
+            content: {
+              "text/plain": {
+                schema: { type: "string" },
               },
             },
           },

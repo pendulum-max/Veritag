@@ -112,19 +112,24 @@ function createMockPostgresPool() {
 
     if (normalized.startsWith("INSERT INTO unit_provenance_edges")) {
       const id = String(params[0]);
+      const isRetired = normalized.includes("'UnitRetired'");
       if (!provenanceEdges.has(id)) {
         provenanceEdges.set(id, {
           id,
           unit_id: String(params[1]),
           from_node: String(params[2]),
-          to_node: String(params[3]),
+          to_node: isRetired ? "RETIRED" : String(params[3]),
           transition_type: normalized.includes("'UnitActivated'")
             ? "UnitActivated"
             : normalized.includes("'UnitTransferred'")
               ? "UnitTransferred"
               : "UnitRetired",
-          tx_hash: String(params[4]),
-          block_time: String(params[5]),
+          tx_hash: isRetired ? String(params[3]) : String(params[4]),
+          block_time: isRetired
+            ? String(params[4])
+            : params[5]
+              ? String(params[5])
+              : new Date().toISOString(),
         });
       }
       return { rows: [], rowCount: 1 };
@@ -374,7 +379,7 @@ describe("Repository parity (#246) & concurrency safety (#247)", () => {
       headers: { Authorization: `Bearer ${brandToken}` },
     });
     const exportData = (await exportRes.json()) as {
-      units: Array<{ unitId: string; serial: string; secret: string; proof: string[] }>;
+      units: Array<{ unitId: string; serial: string; scratchSecret: string; proof: string[] }>;
     };
     const unit = exportData.units[0]!;
 
@@ -385,7 +390,9 @@ describe("Repository parity (#246) & concurrency safety (#247)", () => {
       computeSerialHash(unit.serial),
     ).toString("hex");
     expect(unit.unitId).toBe(expectedUnitId);
-    expect(computeLeaf(computeSerialHash(unit.serial), computeSecretHash(unit.secret))).toBeDefined();
+    expect(
+      computeLeaf(computeSerialHash(unit.serial), computeSecretHash(unit.scratchSecret)),
+    ).toBeDefined();
 
     // 1. Concurrent duplicate activate
     const [act1, act2] = await Promise.all([
@@ -396,7 +403,7 @@ describe("Repository parity (#246) & concurrency safety (#247)", () => {
           brand: brandKp.publicKey(),
           batchId: batch.batchId,
           serial: unit.serial,
-          secret: unit.secret,
+          secret: unit.scratchSecret,
           firstOwner: aliceKp.publicKey(),
           proof: unit.proof,
         }),
@@ -408,7 +415,7 @@ describe("Repository parity (#246) & concurrency safety (#247)", () => {
           brand: brandKp.publicKey(),
           batchId: batch.batchId,
           serial: unit.serial,
-          secret: unit.secret,
+          secret: unit.scratchSecret,
           firstOwner: aliceKp.publicKey(),
           proof: unit.proof,
         }),

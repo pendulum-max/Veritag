@@ -1,5 +1,5 @@
 import pg from "pg";
-import type { DecodedEvent, DecodedRegistryEvent } from "./decoder.js";
+import type { DecodedEvent, DecodedRegistryEvent, RawSorobanEvent } from "./decoder.js";
 import { AlertService, type AlertContext } from "./alerts.js";
 
 export interface IndexerCursorState {
@@ -96,6 +96,7 @@ export interface IndexerWriter {
     streamId?: string,
   ): Promise<{ applied: number }>;
   finalizeEventsUpTo(confirmedLedger: number, minLedger?: number): Promise<number>;
+  rollbackUnfinalizedFrom(ledger: number): Promise<number>;
   listWatchedPasskeyAccounts?(): Promise<string[]>;
   ensurePartitionsForLedger?(ledger: number): Promise<void>;
 }
@@ -603,17 +604,37 @@ export class PostgresIndexerWriter implements IndexerWriter {
     await this.pool.end();
   }
 
-  private getOrCreatePasskeyWallet(account: string) {
-    let wallet = this.passkeyWallets.get(account);
-    if (!wallet) {
-      wallet = { credentialIds: new Set<string>(), recoveryAddress: null, deployed: false };
-      this.passkeyWallets.set(account, wallet);
-    }
-    return wallet;
+  async rollbackUnfinalizedFrom(ledger: number): Promise<number> {
+    const res = await this.pool.query(
+      `DELETE FROM unit_events WHERE finalized = FALSE AND ledger >= $1`,
+      [ledger],
+    );
+    return res.rowCount ?? 0;
   }
 
-  async listWatchedPasskeyAccounts(): Promise<string[]> {
-    return Array.from(this.deployedAccounts);
+  private async dispatchAlerts(events: ReadonlyArray<DecodedEvent>): Promise<void> {
+    if (!this.alerts) return;
+    for (const event of events) {
+      if (!this.alerts.isSubscribed(event.type)) continue;
+      const ctx: AlertContext = {};
+      if (event.type === "batch_recalled" || event.type === "batch_frozen") {
+        const res = await this.pool.query(`SELECT domain FROM brands WHERE address = $1`, [
+          event.brand,
+        ]);
+        if (res.rows[0]?.domain) {
+          ctx.brandDomain = String(res.rows[0].domain);
+        }
+      } else if (event.type === "unit_flagged" || event.type === "duplicate_attempt") {
+        const res = await this.pool.query(
+          `SELECT b.domain FROM units u JOIN brands b ON b.address = u.brand WHERE u.unit_id = $1`,
+          [event.unitId],
+        );
+        if (res.rows[0]?.domain) {
+          ctx.brandDomain = String(res.rows[0].domain);
+        }
+      }
+      await this.alerts.dispatchAlert(event as DecodedRegistryEvent, ctx);
+    }
   }
 
   async getCursor(streamId = DEFAULT_STREAM_ID): Promise<IndexerCursorState> {
@@ -923,14 +944,6 @@ export class PostgresIndexerWriter implements IndexerWriter {
            WHERE brand = $1 AND batch_id = $2 AND status = 'Active'`,
           [event.brand, event.batchId],
         );
-        break;
-
-      case "transfer_offered":
-      case "transfer_cancelled":
-      case "passkey_added":
-      case "passkey_removed":
-      case "passkey_rotated":
-      case "recovery_updated":
         break;
 
         case "transfer_offered":

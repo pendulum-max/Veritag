@@ -132,13 +132,16 @@ export function QrScanner() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
     setMuted(isScanMuted());
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       handleStopCamera();
     };
   }, []);
@@ -191,7 +194,10 @@ export function QrScanner() {
       setCameraActive(true);
       setScanAnnouncement("Camera QR scanner started.");
 
-      const videoTrack = stream.getVideoTracks()[0];
+      const videoTrack =
+        typeof stream.getVideoTracks === "function"
+          ? stream.getVideoTracks()[0]
+          : stream.getTracks()[0];
       setTorchSupported(detectTorchCapability(videoTrack));
       setTorchOn(false);
 
@@ -215,10 +221,16 @@ export function QrScanner() {
         }
       }
 
+      if (!videoRef.current) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      }
+      if (!isMountedRef.current) return;
+
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
       }
+      if (!isMountedRef.current) return;
 
       const BarcodeDetectorCtor = (
         window as unknown as {
@@ -284,6 +296,7 @@ export function QrScanner() {
         }
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       setScanError(formatCameraError(err));
     }
   }
@@ -354,7 +367,7 @@ export function QrScanner() {
 
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 dark:border-slate-800 dark:bg-slate-900">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wider text-slate-700 dark:text-slate-300">
           QR Tag Scanner (Camera, File, or URL)
         </span>
@@ -468,14 +481,14 @@ export function QrScanner() {
         </div>
       )}
 
-      <div className="flex gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row">
         <input
           type="text"
           aria-label="QR payload URL"
           placeholder="Paste QR URL (/v/G.../batch/serial#s=... or /01/gtin/21/serial)"
           value={pasteInput}
           onChange={(e) => setPasteInput(e.target.value)}
-          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+          className="min-w-0 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
         />
         <button
           type="button"
@@ -487,7 +500,7 @@ export function QrScanner() {
         </button>
       </div>
 
-      <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-400">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600 dark:text-slate-400">
         <span>Or inspect an exported Veritag SVG label:</span>
         <label className="cursor-pointer font-semibold text-blue-700 hover:underline dark:text-blue-400">
           Upload QR SVG

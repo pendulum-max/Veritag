@@ -283,9 +283,10 @@ describe("fundViaFriendbot", () => {
     vi.stubGlobal("fetch", stub);
 
     const promise = fundViaFriendbot("GPUBKEY", 3, "https://friendbot.example");
+    const assertion = expect(promise).rejects.toThrow("Friendbot HTTP 503");
     // Advance past all backoffs: 1 000 ms + 2 000 ms = 3 000 ms
     await vi.advanceTimersByTimeAsync(5_000);
-    await expect(promise).rejects.toThrow("Friendbot HTTP 503");
+    await assertion;
     expect(stub).toHaveBeenCalledTimes(3);
   });
 

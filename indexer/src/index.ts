@@ -7,6 +7,7 @@ import {
   InMemoryIndexerWriter,
   PostgresDeadLetterSink,
   PostgresIndexerWriter,
+  type DeadLetterSink,
   type IndexerWriter,
 } from "./writer.js";
 
@@ -179,8 +180,8 @@ export async function runIndexerLoop(options: RunIndexerLoopOptions): Promise<vo
  */
 export async function shutdown(resources: {
   healthServer?: Server;
-  writer?: Pick<IndexerWriter, "close">;
-  deadLetterSink?: { close?: () => Promise<void> };
+  writer?: { close?: () => Promise<void> };
+  deadLetterSink?: DeadLetterSink & { close?: () => Promise<void> };
 }): Promise<void> {
   if (resources.healthServer) {
     await new Promise<void>((resolve) => {

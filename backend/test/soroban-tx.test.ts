@@ -17,7 +17,7 @@ const CONTRACT_ID = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
 
 function makeSimSuccess(): rpc.Api.SimulateTransactionResponse {
   const txData = new xdr.SorobanTransactionData({
-    ext: new xdr.ExtensionPoint(0),
+    ext: xdr.ExtensionPoint.v0(),
     resources: new xdr.SorobanResources({
       footprint: new xdr.LedgerFootprint({ readOnly: [], readWrite: [] }),
       instructions: 1000,
@@ -30,7 +30,7 @@ function makeSimSuccess(): rpc.Api.SimulateTransactionResponse {
     id: "sim-ok",
     latestLedger: 100,
     events: [],
-    transactionData: new xdr.SorobanTransactionDataBuilder(txData),
+    transactionData: { build: () => txData },
     minResourceFee: "100",
     result: {
       auth: [],
@@ -113,9 +113,10 @@ describe("SorobanTransactionService error handling & concurrency (#252, #253)", 
       repo,
       sorobanTx: mockSorobanTx,
       tomlFetch: (async () =>
-        new Response(`VERITAG_BRAND_ADDRESS="${brand.publicKey()}"\n`, {
+        new Response(`SIGNING_KEY="${brand.publicKey()}"\n`, {
           status: 200,
         })) as typeof fetch,
+      tomlDnsLookup: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
     });
 
     const chRes = await app.request("/v1/auth/challenge", {
@@ -124,7 +125,7 @@ describe("SorobanTransactionService error handling & concurrency (#252, #253)", 
       body: JSON.stringify({ account: brand.publicKey() }),
     });
     const ch = (await chRes.json()) as { nonce: string; message: string };
-    const sig = brand.sign(Buffer.from(ch.message, "utf8")).toString("hex");
+    const sig = Buffer.from(brand.sign(Buffer.from(ch.message, "utf8"))).toString("hex");
     const verAuth = await app.request("/v1/auth/verify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -222,7 +223,7 @@ describe("SorobanTransactionService error handling & concurrency (#252, #253)", 
     };
 
     const restorePreambleData = new xdr.SorobanTransactionData({
-      ext: new xdr.ExtensionPoint(0),
+      ext: xdr.ExtensionPoint.v0(),
       resources: new xdr.SorobanResources({
         footprint: new xdr.LedgerFootprint({ readOnly: [], readWrite: [] }),
         instructions: 1000,
@@ -245,9 +246,14 @@ describe("SorobanTransactionService error handling & concurrency (#252, #253)", 
           return {
             id: "sim-restore",
             latestLedger: 100,
+            events: [],
+            minResourceFee: "500",
+            transactionData: { build: () => restorePreambleData },
+            _parsed: true,
+            result: { auth: [], retval: xdr.ScVal.scvVoid() },
             restorePreamble: {
               minResourceFee: "500",
-              transactionData: new xdr.SorobanTransactionDataBuilder(restorePreambleData),
+              transactionData: { build: () => restorePreambleData },
             },
           };
         }

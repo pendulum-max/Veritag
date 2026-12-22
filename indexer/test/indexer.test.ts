@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { Address, Keypair, nativeToScVal, xdr } from "@stellar/stellar-sdk";
+import { Address, Keypair, StrKey, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { sha256 } from "@veritag/sdk";
 import type pg from "pg";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
@@ -1090,7 +1090,7 @@ describe("@veritag/indexer AlertService webhook dispatcher", () => {
 describe("@veritag/indexer passkey persistence and ledger partitioning", () => {
   it("hydrates dynamically discovered passkey accounts on restarted pollers and projects lifecycle events", async () => {
     const factoryId = "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
-    const accountId = "CDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4";
+    const accountId = StrKey.encodeContract(Buffer.alloc(32, 0xdd));
     const recoveryAddr = Keypair.random().publicKey();
     const cred1 = sha256("CRED-1");
     const cred2 = sha256("CRED-2");

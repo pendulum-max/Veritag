@@ -7,3 +7,14 @@ packages:
 allowBuilds:
   esbuild: true
   protobufjs: false
+
+overrides:
+  tinypool: ">=2.1.2"
+  cross-spawn: ">=7.1.1"
+  vite: ">=7.3.8"
+  postcss: ">=8.5.18"
+  parse5: ">=8.1.1"
+  "@opentelemetry/propagator-jaeger": ">=2.12.1"
+  "@opentelemetry/exporter-prometheus": ">=0.217.0"
+  "@opentelemetry/sdk-node": ">=0.217.0"
+  zod: ">=4.6.6"

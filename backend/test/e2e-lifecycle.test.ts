@@ -98,7 +98,13 @@ describe("Full-Stack E2E Lifecycle (Brand + Passkey Consumers + Service Center)"
     const mockTomlFetch: typeof fetch = async () =>
       new Response(`SIGNING_KEY="${brandKp.publicKey()}"\n`, { status: 200 });
 
-    const app = createApp({ config, repo, storage, tomlFetch: mockTomlFetch });
+    const app = createApp({
+      config,
+      repo,
+      storage,
+      tomlFetch: mockTomlFetch,
+      tomlDnsLookup: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] },
+    });
 
     try {
       // 1. Brand & Service Center authenticate via Ed25519

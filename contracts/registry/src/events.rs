@@ -116,6 +116,16 @@ pub struct BatchCommitted {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchMetadataUpdated {
+    #[topic]
+    pub brand: Address,
+    #[topic]
+    pub batch_id: BytesN<32>,
+    pub metadata_cid: Option<BytesN<32>>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatchTransferLimitUpdated {
     #[topic]
     pub brand: Address,
@@ -288,4 +298,19 @@ pub struct BatchUnfrozen {
 pub struct RegistryPaused {
     pub paused: bool,
     pub admin: Address,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CustodyCheckpointRecorded {
+    #[topic]
+    pub brand: Address,
+    #[topic]
+    pub batch_id: BytesN<32>,
+    pub actor: Address,
+    pub sequence: u32,
+    pub checkpoint_type: u32,
+    pub location_hash: BytesN<32>,
+    pub telemetry_hash: BytesN<32>,
+    pub recorded_at: u64,
 }

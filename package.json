@@ -25,6 +25,7 @@
     "test:load": "k6 run scripts/load-test.js"
   },
   "devDependencies": {
+    "@stellar/stellar-sdk": "^17.4.0",
     "@types/node": "^22.13.0",
     "@types/pg": "^8.23.1",
     "@vitest/coverage-v8": "^3.0.5",

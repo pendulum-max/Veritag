@@ -75,6 +75,7 @@ describe("ObjectStorageAdapter implementations", () => {
     const storage = new S3CompatibleObjectStorage({
       endpoint: "https://s3.example/",
       bucket: "s3-bucket",
+      enableLocalFallback: true,
       localFallbackDir: dir,
       fetchImpl: fetchMock,
     });
@@ -110,6 +111,7 @@ describe("ObjectStorageAdapter implementations", () => {
     const s3With500 = new S3CompatibleObjectStorage({
       endpoint: "https://s3.example",
       bucket: "b500",
+      enableLocalFallback: true,
       localFallbackDir: dir500,
       fetchImpl: fetch500,
     });
@@ -129,6 +131,7 @@ describe("ObjectStorageAdapter implementations", () => {
     const s3WithNetErr = new S3CompatibleObjectStorage({
       endpoint: "https://s3.example",
       bucket: "bnet",
+      enableLocalFallback: true,
       localFallbackDir: dirNet,
       fetchImpl: fetchNetErr,
     });

@@ -15,7 +15,7 @@ COPY backend backend
 RUN pnpm --filter @veritag/sdk build && pnpm --filter @veritag/backend build
 
 FROM node:22-alpine AS runner
-RUN apk add --no-cache curl
+RUN apk upgrade --no-cache && apk add --no-cache curl
 WORKDIR /app
 ENV NODE_ENV=production
 

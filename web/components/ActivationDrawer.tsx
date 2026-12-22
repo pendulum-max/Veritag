@@ -24,7 +24,8 @@ export function ActivationDrawer({
 }: ActivationDrawerProps) {
   const router = useRouter();
   const { t } = useI18n();
-  const { session, connectPasskey, connectRoleKeypair, signContractAction } = useWallet();
+  const { session, error: walletError, connectPasskey, connectRoleKeypair, signContractAction } =
+    useWallet();
   const [isOpen, setIsOpen] = useState(defaultOpen);
   const [secret, setSecret] = useState("");
   const [ownerAddress, setOwnerAddress] = useState("");
@@ -55,6 +56,7 @@ export function ActivationDrawer({
   }, []);
 
   async function handlePasskeyCreate() {
+    setStatusMsg(null);
     const created = await connectPasskey();
     if (created) {
       setOwnerAddress(created.address);
@@ -176,9 +178,9 @@ export function ActivationDrawer({
       </button>
 
       <div role="status" aria-live="polite" className="min-h-[1.25rem]">
-        {statusMsg && (
+        {(statusMsg ?? walletError) && (
           <p className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 dark:bg-slate-800 dark:text-slate-200">
-            {statusMsg}
+            {statusMsg ?? walletError}
           </p>
         )}
       </div>

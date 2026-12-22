@@ -73,7 +73,7 @@ export function aesCmac(key: Buffer, message: Buffer): Buffer {
   const n = message.length === 0 ? 1 : Math.ceil(message.length / 16);
   const complete = message.length > 0 && message.length % 16 === 0;
 
-  let x = Buffer.alloc(16, 0);
+  let x: Buffer = Buffer.alloc(16, 0);
   for (let i = 0; i < n - 1; i++) {
     const block = message.subarray(i * 16, (i + 1) * 16);
     x = aes128EcbEncrypt(key, xor16(x, block));

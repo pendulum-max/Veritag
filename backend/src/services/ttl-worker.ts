@@ -77,10 +77,14 @@ export class TtlMaintenanceWorker {
 
   private async executeSweep(): Promise<TtlSweepReport> {
     const startedAt = this.now();
-    const [batches, units] = await Promise.all([
+    const [batchesPage, unitsPage] = await Promise.all([
       this.repo.listAllBatches(),
       this.repo.listAllUnits(),
     ]);
+    const batches = batchesPage.items;
+    const units = unitsPage.items;
+    const batchesChecked = batches.length;
+    const unitsChecked = units.length;
 
     let batchesBumped = 0;
     let unitsBumped = 0;

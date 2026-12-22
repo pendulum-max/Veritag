@@ -1,0 +1,7 @@
+# Advisory exceptions for upstream-locked host-test dependencies of soroban-sdk 27
+# (soroban-env-host v27.0.1); not compiled into wasm32v1-none contract binaries.
+[advisories]
+ignore = [
+  "RUSTSEC-2026-0387", # crypto-bigint 0.5.5 via elliptic-curve/soroban-env-host
+  "RUSTSEC-2026-0620", # curve25519-dalek 4.1.3 & 5.0.0 via soroban-env-host
+]

@@ -3,7 +3,23 @@
 @tailwind utilities;
 
 body {
-  @apply bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100;
+  @apply bg-slate-50 text-slate-900 antialiased selection:bg-blue-100 selection:text-blue-900 dark:bg-slate-950 dark:text-slate-100 dark:selection:bg-blue-900/60 dark:selection:text-blue-100;
+}
+
+.veritag-hero-bg {
+  background-image: radial-gradient(
+    ellipse 80% 50% at 50% -10%,
+    rgba(37, 99, 235, 0.08),
+    transparent
+  );
+}
+
+.dark .veritag-hero-bg {
+  background-image: radial-gradient(
+    ellipse 80% 50% at 50% -10%,
+    rgba(59, 130, 246, 0.14),
+    transparent
+  );
 }
 
 /* ─── Print media: hide everything except the sticker sheet ─────────────────── */

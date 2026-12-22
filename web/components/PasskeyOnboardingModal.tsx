@@ -125,7 +125,7 @@ export function PasskeyOnboardingModal({
         </div>
 
         {/* Device Biometric Illustrations: FaceID, TouchID, Android / Windows Hello */}
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <div
             className={`flex flex-col items-center rounded-xl border p-3 text-center ${
               support?.platformHint === "apple"

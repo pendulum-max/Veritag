@@ -361,14 +361,14 @@ function writeFormatInfo(
     }
   };
 
-  for (let i = 0; i <= 5; i++) setBit(8, i, i);
-  setBit(8, 7, 6);
+  for (let i = 0; i <= 5; i++) setBit(8, i, 14 - i);
+  setBit(8, 7, 8);
   setBit(8, 8, 7);
-  setBit(7, 8, 8);
-  for (let i = 9; i < 15; i++) setBit(14 - i, 8, i);
+  setBit(7, 8, 6);
+  for (let i = 9; i < 15; i++) setBit(14 - i, 8, 14 - i);
 
-  for (let i = 0; i < 8; i++) setBit(size - 1 - i, 8, i);
-  for (let i = 8; i < 15; i++) setBit(8, size - 15 + i, i);
+  for (let i = 0; i < 7; i++) setBit(size - 1 - i, 8, 14 - i);
+  for (let i = 7; i < 15; i++) setBit(8, size - 15 + i, 14 - i);
   const darkRow = modules[size - 8];
   if (darkRow) {
     darkRow[8] = true;

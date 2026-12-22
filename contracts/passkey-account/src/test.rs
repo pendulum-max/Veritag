@@ -3,10 +3,7 @@ extern crate std;
 use super::*;
 use p256::ecdsa::{signature::hazmat::PrehashSigner, Signature, SigningKey};
 use sha2::{Digest, Sha256};
-use soroban_sdk::{
-    events::Event,
-    testutils::{Address as _, Events as _, Ledger as _},
-};
+use soroban_sdk::testutils::Address as _;
 
 fn generate_p256_keypair(env: &Env, seed_byte: u8) -> (SigningKey, BytesN<65>) {
     let mut secret_bytes = [seed_byte; 32];
@@ -84,7 +81,7 @@ fn sign_webauthn_client_json(
     env: &Env,
     signing_key: &SigningKey,
     credential_id: &Bytes,
-    client_json_str: &str,
+    client_json: &str,
     flags: u8,
     sign_count: u32,
     rp_id: &str,
@@ -632,7 +629,15 @@ fn check_webauthn_json(
     credential_id: &Bytes,
     client_json: &str,
 ) -> Result<(), Result<AccountError, soroban_sdk::InvokeError>> {
-    let credential = sign_webauthn_json(env, signing_key, credential_id, client_json, 0x05);
+    let credential = sign_webauthn_client_json(
+        env,
+        signing_key,
+        credential_id,
+        client_json,
+        0x05,
+        1,
+        "veritag.stellar.org",
+    );
     check_webauthn(env, contract_id, payload, credential)
 }
 
@@ -1010,7 +1015,7 @@ fn test_client_data_json_parser_rejects_adversarial_inputs() {
     );
 
     let escaped_duplicate = std::format!(
-        r#"{{"challenge":"{}","chal\u006cenge":"{}"}}"#,
+        r#"{{"type":"webauthn.get","challenge":"{}","chal\u006cenge":"{}"}}"#,
         current_b64,
         current_b64
     );
@@ -1023,7 +1028,7 @@ fn test_client_data_json_parser_rejects_adversarial_inputs() {
             &credential_id,
             &escaped_duplicate,
         ),
-        Err(Ok(AccountError::ChallengeMismatch))
+        Err(Ok(AccountError::InvalidClientDataType))
     );
 
     let valid = std::format!(
@@ -1040,7 +1045,7 @@ fn test_client_data_json_parser_rejects_adversarial_inputs() {
             &credential_id,
             &trailing,
         ),
-        Err(Ok(AccountError::ChallengeMismatch))
+        Err(Ok(AccountError::InvalidClientDataType))
     );
 
     let trailing_comma = std::format!(
@@ -1056,7 +1061,7 @@ fn test_client_data_json_parser_rejects_adversarial_inputs() {
             &credential_id,
             &trailing_comma,
         ),
-        Err(Ok(AccountError::ChallengeMismatch))
+        Err(Ok(AccountError::InvalidClientDataType))
     );
 
     let oversized = std::format!(

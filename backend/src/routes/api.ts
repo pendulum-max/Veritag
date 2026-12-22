@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { Address, Keypair, StrKey, xdr } from "@stellar/stellar-sdk";
 import {
   computeLeaf,
@@ -15,6 +15,7 @@ import { streamText } from "hono/streaming";
 import { z } from "zod";
 import type { BackendConfig } from "../config.js";
 import type {
+  BatchRecord,
   ClaimRecord,
   PaginationParams,
   Repository,
@@ -29,8 +30,9 @@ import {
   type BatchJobQueue,
   buildCommitBatchContractCall,
 } from "../services/batch-queue.js";
-import { buildProductionBatch } from "../services/merkle.js";
-import { formatPrintableExport, toCsvExport } from "../services/qr.js";
+import { buildProductionBatch, decryptSecret, encryptSecret } from "../services/merkle.js";
+import { verifyNtag424Sun } from "../services/nfc.js";
+import { CSV_HEADER, formatPrintableExport, toCsvExport, toCsvRows } from "../services/qr.js";
 import type { MetricsRegistry } from "../services/metrics.js";
 import type { RelayerService } from "../services/relayer.js";
 import {
@@ -57,6 +59,44 @@ export const ALLOWED_FILE_MIME_TYPES = new Set([
   "application/json",
 ]);
 
+function computeUnitVerifyState(
+  unit: UnitRecord,
+  batch: BatchRecord | null,
+  nowSec: number,
+): {
+  effectiveStatus: UnitRecord["status"];
+  warrantyValid: boolean;
+  verifyState: string;
+} {
+  const effectiveStatus: UnitRecord["status"] = batch?.recalled ? "Recalled" : unit.status;
+  const warrantyValid = effectiveStatus === "Active" && unit.warrantyExpiry >= nowSec;
+  const verifyState =
+    effectiveStatus === "Flagged"
+      ? "Flagged"
+      : effectiveStatus === "Recalled"
+        ? "Recalled"
+        : effectiveStatus === "Retired"
+          ? "Retired"
+          : unit.duplicateAttempts > 0
+            ? "AlreadyClaimedWarning"
+            : warrantyValid
+              ? "AuthenticActive"
+              : "AuthenticExpired";
+  return { effectiveStatus, warrantyValid, verifyState };
+}
+
+function renderMarketplaceBadgeSvg(unitId: string, verifyState: string): string {
+  const safeState = verifyState.replace(/[<>&"']/g, "");
+  const shortId = unitId.slice(0, 10).replace(/[<>&"']/g, "");
+  const bg =
+    safeState === "AuthenticActive"
+      ? "#15803d"
+      : safeState === "Recalled" || safeState === "Flagged"
+        ? "#b91c1c"
+        : "#475569";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="220" height="32" role="img" aria-label="Veritag ${safeState}"><rect width="220" height="32" rx="6" fill="${bg}"/><text x="12" y="20" fill="#ffffff" font-family="ui-sans-serif,system-ui,sans-serif" font-size="12" font-weight="600">Veritag: ${safeState} (${shortId})</text></svg>`;
+}
+
 export interface ApiDependencies {
   config: BackendConfig;
   repo: Repository;
@@ -66,6 +106,7 @@ export interface ApiDependencies {
   relayer: RelayerService;
   sorobanTx: SorobanTransactionService;
   ttlWorker: TtlMaintenanceWorker;
+  batchQueue?: BatchJobQueue;
   metrics?: MetricsRegistry;
   tomlFetch?: typeof fetch;
   tomlDnsLookup?: StellarTomlDnsResolver | StellarTomlDnsLookup;
@@ -222,7 +263,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
         if (!apiKey || !apiKey.active) {
           return c.json({ error: "InvalidApiKey" }, 401);
         }
-        const decision = deps.rateLimiter.check(
+        const decision = await deps.rateLimiter.check(
           `${bucketPrefix}:partner:${apiKey.id}`,
           Date.now(),
           apiKey.rateLimitPerMin,
@@ -237,7 +278,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
         return;
       }
 
-      const decision = deps.rateLimiter.check(
+      const decision = await deps.rateLimiter.check(
         `${bucketPrefix}:${getCallerIp(c, deps.config.trustProxy)}`,
       );
       c.header("X-RateLimit-Limit", String(decision.limit));
@@ -608,7 +649,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
                 ? "AlreadyClaimedWarning"
                 : "AuthenticActive";
 
-      const transferCount = events.filter((e) => e.type === "unit_transferred").length;
+      const transferCount = events.items.filter((e) => e.type === "unit_transferred").length;
 
       return c.json({
         status: verifyState,
@@ -836,7 +877,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const schema = z.object({
       batchCode: z.string().min(2).max(128),
       warrantyMonths: z.number().int().min(0).max(240),
-      productMeta: z.union([z.string().min(1), z.record(z.unknown())]),
+      productMeta: z.union([z.string().min(1), z.record(z.string(), z.unknown())]),
       count: z.number().int().min(1).max(50_000).optional(),
       serials: z.array(z.string().min(1)).max(50_000).optional(),
       signedTxXdr: z.string().min(16).optional(),
@@ -860,6 +901,9 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
 
       const isAsync = c.req.query("async") === "true" || unitCount > 1000;
       if (isAsync) {
+        if (!deps.batchQueue) {
+          return c.json({ error: "BatchQueueNotConfigured" }, 503);
+        }
         const job = await deps.batchQueue.enqueue({
           brand: caller,
           batchCode: parsed.data.batchCode,
@@ -911,6 +955,9 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
   });
 
   router.get("/brands/batches/jobs/:jobId", requireAuth, async (c) => {
+    if (!deps.batchQueue) {
+      return c.json({ error: "BatchQueueNotConfigured" }, 503);
+    }
     const caller = c.get("callerAccount");
     const jobId = c.req.param("jobId") ?? "";
     const job = await deps.batchQueue.getJob(jobId);
@@ -1231,18 +1278,12 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       duplicateAttempts: 0,
       scanCount: 0,
     };
-    await deps.repo.upsertUnit(created);
-    await deps.repo.appendEvent({
-      id: `act:${unitIdHex}`,
-      unitId: unitIdHex,
-      brand,
-      batchId,
-      type: "unit_activated",
-      data: { owner: firstOwner, warranty_expiry: warrantyExpiry },
-      ledger: sponsored?.ledger ?? 0,
+    const result = await deps.repo.activateUnitAtomically({
+      unit: created,
       txHash: sponsored?.sponsoredTxHash ?? sha256(`act:${unitIdHex}`).toString("hex"),
-      finalized: Boolean(sponsored),
-      createdAt: new Date().toISOString(),
+      ledger: sponsored?.ledger ?? 0,
+      createdAt: nowIso,
+      duplicateCaller: firstOwner,
     });
 
     if (!result.activated) {
@@ -1360,21 +1401,16 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       getCallerIp(c, deps.config.trustProxy),
     );
 
-    const previousOwner = unit.owner;
-    await deps.repo.deleteTransferOffer(unit.unitId);
-    await deps.repo.upsertUnit({ ...unit, owner: caller });
-    await deps.repo.appendEvent({
-      id: `xfer:${unit.unitId}:${Date.now()}`,
-      unitId: unit.unitId,
-      brand: unit.brand,
-      batchId: unit.batchId,
-      type: "unit_transferred",
-      data: { from: previousOwner, to: caller },
-      ledger: sponsored?.ledger ?? 0,
+    const nowSec = Math.floor(Date.now() / 1000);
+    const result = await deps.repo.redeemTransferOfferAtomically({
+      unitId: parsed.data.unitId,
+      newOwner: caller,
+      codeHash: sha256(parsed.data.code).toString("hex"),
+      nowSec,
       txHash:
         sponsored?.sponsoredTxHash ??
-        sha256(`xfer:${unit.unitId}:${caller}:${Date.now()}`).toString("hex"),
-      finalized: Boolean(sponsored),
+        sha256(`xfer:${parsed.data.unitId}:${caller}:${Date.now()}`).toString("hex"),
+      ledger: sponsored?.ledger ?? 0,
       createdAt: new Date().toISOString(),
     });
 
@@ -1442,28 +1478,17 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     );
 
     const nowMs = Date.now();
+    const nowSec = Math.floor(nowMs / 1000);
     const result = await deps.repo.createClaimAtomically({
       unitId: parsed.data.unitId,
       caller,
       serviceCenter: parsed.data.serviceCenter,
-      outcome: "Pending",
-      reportHash: "0".repeat(64),
-      filedAt: nowSec,
-      resolvedAt: null,
-    });
-    await deps.repo.appendEvent({
-      id: `claim:${unit.unitId}:${claimId}`,
-      unitId: unit.unitId,
-      brand: unit.brand,
-      batchId: unit.batchId,
-      type: "claim_filed",
-      data: { claim_id: claimId, service_center: parsed.data.serviceCenter },
-      ledger: sponsored?.ledger ?? 0,
+      nowSec,
       txHash:
         sponsored?.sponsoredTxHash ??
-        sha256(`claim:${unit.unitId}:${claimId}`).toString("hex"),
-      finalized: Boolean(sponsored),
-      createdAt: new Date().toISOString(),
+        sha256(`claim:${parsed.data.unitId}:${nowMs}`).toString("hex"),
+      ledger: sponsored?.ledger ?? 0,
+      createdAt: new Date(nowMs).toISOString(),
     });
 
     if (!result.ok) {
@@ -1514,29 +1539,11 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       outcome: parsed.data.outcome,
       reportHash: parsed.data.reportHash,
       resolvedAt,
-    });
-
-    if (parsed.data.outcome === "Replaced") {
-      await deps.repo.upsertUnit({ ...unit, status: "Retired" });
-    }
-
-    await deps.repo.appendEvent({
-      id: `resolve:${unit.unitId}:${claimId}`,
-      unitId: unit.unitId,
-      brand: unit.brand,
-      batchId: unit.batchId,
-      type: "claim_resolved",
-      data: {
-        claim_id: claimId,
-        outcome: parsed.data.outcome,
-        report_hash: parsed.data.reportHash,
-      },
-      ledger: sponsored?.ledger ?? 0,
       txHash:
         sponsored?.sponsoredTxHash ??
-        sha256(`resolve:${unit.unitId}:${claimId}`).toString("hex"),
-      finalized: Boolean(sponsored),
-      createdAt: new Date().toISOString(),
+        sha256(`resolve:${parsed.data.unitId}:${claimId}`).toString("hex"),
+      ledger: sponsored?.ledger ?? 0,
+      createdAt: new Date(nowMs).toISOString(),
     });
 
     if (!result.ok) {
@@ -2041,7 +2048,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     "/marketplace/badge/:unitId",
     optionalPartnerAuth("marketplace-badge"),
     async (c) => {
-      const unitId = c.req.param("unitId");
+      const unitId = c.req.param("unitId") ?? "";
       const format = (c.req.query("format") ?? "json").toLowerCase();
       if (format !== "json" && format !== "svg") {
         return c.json({ error: "Invalid badge format; expected json or svg" }, 400);

@@ -122,7 +122,7 @@ describe("PostgreSQL-backed stores (#251)", () => {
 
     const user = Keypair.random();
     const challenge = await authA.createChallenge(user.publicKey(), 300);
-    const sigHex = user.sign(Buffer.from(challenge.message, "utf8")).toString("hex");
+    const sigHex = Buffer.from(user.sign(Buffer.from(challenge.message, "utf8"))).toString("hex");
 
     // Instance B verifies and consumes the challenge created by Instance A
     const token = await authB.verifyChallenge(challenge.nonce, sigHex);

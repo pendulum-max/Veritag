@@ -39,21 +39,25 @@ export function parseVerifyPath(pathname: string): ParsedVerifyParams | null {
     return null;
   }
 
-  const result: ParsedVerifyParams = {
-    brand: decodeURIComponent(match[1]),
-    batch: decodeURIComponent(match[2]),
-    serial: decodeURIComponent(match[3]),
-  };
+  try {
+    const result: ParsedVerifyParams = {
+      brand: decodeURIComponent(match[1]),
+      batch: decodeURIComponent(match[2]),
+      serial: decodeURIComponent(match[3]),
+    };
 
-  if (fragment) {
-    const params = new URLSearchParams(fragment);
-    const secret = params.get("s");
-    if (secret !== null && secret.length > 0) {
-      result.secret = secret;
+    if (fragment) {
+      const params = new URLSearchParams(fragment);
+      const secret = params.get("s");
+      if (secret !== null && secret.length > 0) {
+        result.secret = secret;
+      }
     }
-  }
 
-  return result;
+    return result;
+  } catch {
+    return null;
+  }
 }
 
 export function parseVerifyUri(uriOrUrl: string): ParsedVerifyParams | null {

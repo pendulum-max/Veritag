@@ -102,7 +102,7 @@ export function WarrantyCertificate({ data, onClose }: WarrantyCertificateProps)
       )}
 
       <div
-        className="overflow-hidden rounded-xl border border-amber-200 bg-[#fdfbf7] shadow-inner"
+        className="overflow-hidden rounded-xl border border-amber-200 bg-[#fdfbf7] shadow-inner [&_svg]:h-auto [&_svg]:w-full"
         dangerouslySetInnerHTML={{ __html: svgMarkup }}
       />
     </div>

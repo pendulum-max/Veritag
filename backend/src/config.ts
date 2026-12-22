@@ -33,6 +33,8 @@ export interface BackendConfig {
   maxSponsorStroopsPerUserWindow: number;
   appBaseUrl: string;
   allowRawP256Fallback: boolean;
+  corsAllowedOrigins: string[];
+  trustProxy: boolean;
   s3Endpoint: string;
   s3Bucket: string;
   s3AccessKeyId: string;
@@ -85,6 +87,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig 
     maxSponsorStroopsPerUserWindow: Number(env.MAX_SPONSOR_STROOPS_PER_HOUR ?? 10_000_000),
     appBaseUrl: env.APP_BASE_URL ?? "http://localhost:3000",
     allowRawP256Fallback: env.ALLOW_RAW_P256_FALLBACK === "true",
+    corsAllowedOrigins: (env.CORS_ALLOWED_ORIGINS ?? env.APP_BASE_URL ?? "http://localhost:3000")
+      .split(",")
+      .map((origin) => origin.trim())
+      .filter((origin) => origin.length > 0),
+    trustProxy: env.TRUST_PROXY === "true",
     s3Endpoint: env.S3_ENDPOINT ?? "http://localhost:9000",
     s3Bucket: env.S3_BUCKET ?? "veritag-files",
     s3AccessKeyId: env.S3_ACCESS_KEY_ID ?? "",

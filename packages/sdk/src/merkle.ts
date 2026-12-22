@@ -28,7 +28,7 @@ export function hexToBytes32(hex: string): Buffer {
   return Buffer.from(clean, "hex");
 }
 
-export function sha256(data: Uint8Array | string): Buffer {
+export function sha256(data: Uint8Array | string): Buffer<ArrayBuffer> {
   return Buffer.from(stellarSha256(toBytes(data)));
 }
 
@@ -91,7 +91,7 @@ export function hashPair(a: Uint8Array, b: Uint8Array): Buffer {
     );
   }
   const ordered = Buffer.compare(bufA, bufB) <= 0 ? [bufA, bufB] : [bufB, bufA];
-  return sha256(Buffer.concat(ordered));
+  return sha256(Buffer.concat(ordered)) as Buffer<ArrayBuffer>;
 }
 
 export function verifyMerkleProof(
@@ -102,12 +102,12 @@ export function verifyMerkleProof(
   if (proof.length > MAX_PROOF_DEPTH || merkleRoot.length !== 32 || leaf.length !== 32) {
     return false;
   }
-  let computed: Buffer = Buffer.from(leaf);
+  let computed: Buffer<ArrayBuffer> = Buffer.from(leaf);
   for (const sibling of proof) {
     if (sibling.length !== 32) {
       return false;
     }
-    computed = hashPair(computed, sibling);
+    computed = hashPair(computed, sibling) as Buffer<ArrayBuffer>;
   }
   return Buffer.compare(computed, Buffer.from(merkleRoot)) === 0;
 }
@@ -194,7 +194,7 @@ export async function computeMerkleRootStream(
         frontier[level] = current;
         break;
       }
-      current = hashPair(pending, current);
+      current = hashPair(pending, current) as Buffer<ArrayBuffer>;
       frontier[level] = undefined;
       level++;
     }

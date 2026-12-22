@@ -21,7 +21,17 @@ export type VeritagErrorCode =
   | "NFC_INVALID_SUN_PARAMS"
   | "NFC_VERIFICATION_FAILED"
   | "CONTRACT_ERROR"
-  | "UNKNOWN_CONTRACT_ERROR";
+  | "UNKNOWN_CONTRACT_ERROR"
+  | "INVALID_GTIN"
+  | "INVALID_GS1_SERIAL"
+  | "INVALID_BATCH_ID"
+  | "EMPTY_BATCH"
+  | "INVALID_VERIFY_URI"
+  | "MISSING_ACCOUNT_FACTORY"
+  | "INVALID_CSV"
+  | "INVALID_JSON"
+  | "INVALID_QR_OPTIONS"
+  | "INVALID_ZPL_OPTIONS";
 
 export type VeritagContractKind = "registry" | "passkey_account" | "account_factory";
 

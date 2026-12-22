@@ -1,3 +1,5 @@
+import { VeritagError } from "./errors.js";
+
 export type QrEccLevel = "L" | "M" | "Q" | "H";
 
 export interface QrSvgOptions {
@@ -6,7 +8,34 @@ export interface QrSvgOptions {
   darkColor?: string;
   lightColor?: string;
   label?: string;
+  caption?: string;
+  rounded?: boolean;
   eccLevel?: QrEccLevel;
+}
+
+export interface QrZplOptions {
+  magnification?: number;
+  errorCorrection?: QrEccLevel;
+  x?: number;
+  y?: number;
+  labelWidth?: number;
+  labelLength?: number;
+  caption?: string;
+}
+
+export interface QrLabelSheetItem {
+  payload: string;
+  caption?: string;
+  label?: string;
+}
+
+export interface QrLabelSheetLayout {
+  columns?: number;
+  cellWidth?: number;
+  cellHeight?: number;
+  gap?: number;
+  padding?: number;
+  qrOptions?: QrSvgOptions;
 }
 
 interface VersionSpec {

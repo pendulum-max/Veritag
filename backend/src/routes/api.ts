@@ -61,12 +61,13 @@ type AppVariables = {
   callerAccount: string;
 };
 
-function getCallerIp(c: Context): string {
-  return (
-    c.req.header("x-forwarded-for")?.split(",")[0]?.trim() ??
-    c.req.header("x-real-ip") ??
-    "127.0.0.1"
-  );
+function getCallerIp(c: Context, trustProxy: boolean): string {
+  if (trustProxy) {
+    const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+    const realIp = c.req.header("x-real-ip")?.trim();
+    return forwarded || realIp || "127.0.0.1";
+  }
+  return "127.0.0.1";
 }
 
 function anonymizeAddress(addr: string): string {
@@ -152,7 +153,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
 
   const rateLimitWrite = (bucketPrefix: string) => {
     return async (c: Context<{ Variables: AppVariables }>, next: () => Promise<void>) => {
-      const caller = c.get("callerAccount") || getCallerIp(c);
+      const caller = c.get("callerAccount") || getCallerIp(c, deps.config.trustProxy);
       const decision = await deps.rateLimiter.check(`${bucketPrefix}:${caller}`);
       c.header("X-RateLimit-Limit", String(decision.limit));
       c.header("X-RateLimit-Remaining", String(decision.remaining));
@@ -189,7 +190,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
         return;
       }
 
-      const decision = deps.rateLimiter.check(`${bucketPrefix}:${getCallerIp(c)}`);
+      const decision = deps.rateLimiter.check(`${bucketPrefix}:${getCallerIp(c, deps.config.trustProxy)}`);
       c.header("X-RateLimit-Limit", String(decision.limit));
       c.header("X-RateLimit-Remaining", String(decision.remaining));
       c.header("X-RateLimit-Reset", String(decision.resetAtSec));
@@ -399,7 +400,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
       caller,
-      getCallerIp(c),
+      getCallerIp(c, deps.config.trustProxy),
     );
 
     await deps.repo.upsertBrand({
@@ -479,7 +480,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
       caller,
-      getCallerIp(c),
+      getCallerIp(c, deps.config.trustProxy),
     );
     await deps.repo.setServiceCenter(caller, parsed.data.serviceCenter, parsed.data.authorized);
     return c.json({
@@ -515,7 +516,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       return c.json({ error: "Invalid Stellar brand address" }, 400);
     }
 
-    const ipHash = sha256(getCallerIp(c)).toString("hex");
+    const ipHash = sha256(getCallerIp(c, deps.config.trustProxy)).toString("hex");
     const uaHash = sha256(c.req.header("user-agent") ?? "unknown").toString("hex");
     const scanCount = await deps.repo.recordScan(unitIdHex, ipHash, uaHash);
 
@@ -804,7 +805,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       const sponsored = await sponsorOptionalClientTx(
         parsed.data.signedTxXdr,
         caller,
-        getCallerIp(c),
+        getCallerIp(c, deps.config.trustProxy),
       );
 
       const isAsync = c.req.query("async") === "true" || unitCount > 1000;
@@ -1031,7 +1032,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
       caller,
-      getCallerIp(c),
+      getCallerIp(c, deps.config.trustProxy),
     );
     const reasonHash = sha256(parsed.data.reason).toString("hex");
 
@@ -1086,7 +1087,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
   // ---------------------------------------------------------------------------
 
   router.post("/activate", rateLimitWrite("activate"), async (c) => {
-    const ip = getCallerIp(c);
+    const ip = getCallerIp(c, deps.config.trustProxy);
 
     const schema = z.object({
       brand: z.string().min(56),
@@ -1252,7 +1253,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
       caller,
-      getCallerIp(c),
+      getCallerIp(c, deps.config.trustProxy),
     );
 
     const generatedCode = parsed.data.codeHash
@@ -1306,7 +1307,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
       caller,
-      getCallerIp(c),
+      getCallerIp(c, deps.config.trustProxy),
     );
 
     const previousOwner = unit.owner;
@@ -1387,7 +1388,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
       caller,
-      getCallerIp(c),
+      getCallerIp(c, deps.config.trustProxy),
     );
 
     const nowMs = Date.now();
@@ -1451,7 +1452,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const sponsored = await sponsorOptionalClientTx(
       parsed.data.signedTxXdr,
       caller,
-      getCallerIp(c),
+      getCallerIp(c, deps.config.trustProxy),
     );
 
     const nowMs = Date.now();
@@ -1566,7 +1567,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
 
   router.post("/sponsor", requireAuth, async (c) => {
     const caller = c.get("callerAccount");
-    const ip = getCallerIp(c);
+    const ip = getCallerIp(c, deps.config.trustProxy);
     if (
       !(await deps.rateLimiter.allow(`sponsor:${caller}`)) ||
       !(await deps.rateLimiter.allow(`sponsor-ip:${ip}`))

@@ -601,6 +601,10 @@ export class InMemoryRepository implements Repository {
         if (timeDiff !== 0) return timeDiff;
         return a.ledger - b.ledger;
       });
+    const limit = pagination?.limit ?? 50;
+    const offset = pagination?.offset ?? 0;
+    const page = sorted.slice(offset, offset + limit);
+    return buildPaginatedResult(page, sorted.length, limit, offset);
   }
 
   async setTransferOffer(offer: TransferOfferCache): Promise<void> {
@@ -1468,9 +1472,14 @@ export class PostgresRepository implements Repository {
     }
   }
 
-  async getUnitEvents(unitId: string): Promise<UnitEventRecord[]> {
-    const res = await this.pool.query(
-      `SELECT * FROM unit_events WHERE unit_id = $1 ORDER BY created_at ASC, ledger ASC`,
+  async getUnitEvents(
+    unitId: string,
+    pagination?: PaginationParams,
+  ): Promise<PaginatedResult<UnitEventRecord>> {
+    const limit = pagination?.limit ?? 50;
+    const offset = pagination?.offset ?? 0;
+    const countRes = await this.pool.query(
+      `SELECT COUNT(*) AS total FROM unit_events WHERE unit_id = $1`,
       [unitId],
     );
     const total = Number(countRes.rows[0]?.total ?? 0);

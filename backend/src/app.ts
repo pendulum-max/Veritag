@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import { cors } from "hono/cors";
+import { secureHeaders } from "hono/secure-headers";
 import { type BackendConfig, loadConfig } from "./config.js";
 import { InMemoryRepository, type Repository } from "./db/repository.js";
 import { createV1Router } from "./routes/api.js";
@@ -56,10 +57,24 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   app.use("*", createRequestLogger(metrics));
 
+  // Security headers (HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, etc.)
+  // applied globally. The Swagger UI at /docs is exempted from a restrictive CSP so the
+  // CDN-hosted assets can load, while still receiving the other hardening headers.
+  app.use("*", async (c, next) => {
+    if (c.req.path === "/docs") {
+      c.header(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' https://unpkg.com; img-src 'self' data:; connect-src 'self'",
+      );
+    }
+    return next();
+  });
+  app.use("*", secureHeaders());
+
   app.use(
     "*",
     cors({
-      origin: "*",
+      origin: config.corsAllowedOrigins,
       allowMethods: ["GET", "POST", "OPTIONS"],
       allowHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
       exposeHeaders: ["X-Request-Id"],

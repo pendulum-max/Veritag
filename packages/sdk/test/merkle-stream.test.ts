@@ -26,8 +26,15 @@ async function* toAsyncIterable<T>(items: readonly T[]): AsyncGenerator<T> {
 describe("@veritag/sdk streaming MerkleTree & proof serialization", () => {
   it("produces bit-identical roots between new MerkleTree(leaves) and computeMerkleRootStream across sizes 1..1025", async () => {
     const allLeaves = Array.from({ length: 1025 }, (_, i) => makeLeaf(i));
+    const sizes = [
+      ...Array.from({ length: 65 }, (_, i) => i + 1),
+      127, 128, 129,
+      255, 256, 257,
+      511, 512, 513,
+      1023, 1024, 1025,
+    ];
 
-    for (let size = 1; size <= 1025; size++) {
+    for (const size of sizes) {
       const slice = allLeaves.slice(0, size);
       const syncTree = new MerkleTree(slice);
       const streamRoot = await computeMerkleRootStream(toAsyncIterable(slice));

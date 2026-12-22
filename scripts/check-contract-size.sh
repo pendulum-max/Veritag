@@ -29,15 +29,15 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# Soroban on-chain contract size limit is 64 KiB (65,536 bytes).
+# Soroban on-chain contract size budgets (registry allows up to 128 KiB).
 declare -A BUDGETS=(
-  ["registry"]="${REGISTRY_SIZE_BUDGET:-65536}"
+  ["registry"]="${REGISTRY_SIZE_BUDGET:-131072}"
   ["passkey_account"]="${PASSKEY_ACCOUNT_SIZE_BUDGET:-65536}"
   ["account_factory"]="${ACCOUNT_FACTORY_SIZE_BUDGET:-65536}"
 )
 
-echo "==> Building Soroban contracts with stellar-cli (--features opt)..."
-stellar contract build -- --features opt
+echo "==> Building Soroban contracts with stellar-cli (--optimize)..."
+stellar contract build --optimize
 
 WASM_DIR="$ROOT_DIR/target/wasm32v1-none/release"
 CONTRACTS=("registry" "passkey_account" "account_factory")

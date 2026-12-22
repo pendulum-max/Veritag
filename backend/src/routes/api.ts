@@ -877,7 +877,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     const schema = z.object({
       batchCode: z.string().min(2).max(128),
       warrantyMonths: z.number().int().min(0).max(240),
-      productMeta: z.union([z.string().min(1), z.record(z.unknown())]),
+      productMeta: z.union([z.string().min(1), z.record(z.string(), z.unknown())]),
       count: z.number().int().min(1).max(50_000).optional(),
       serials: z.array(z.string().min(1)).max(50_000).optional(),
       signedTxXdr: z.string().min(16).optional(),

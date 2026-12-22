@@ -36,7 +36,7 @@ test.describe("Owner ?redeem= transfer & warranty claim E2E flow", () => {
 
     // Fill Unit ID and submit redeem form
     await page.getByPlaceholder("64-char hex unit ID").fill(SAMPLE_UNIT_ID);
-    await page.locator('form button[type="submit"]').click();
+    await page.getByRole("button", { name: "Redeem & Transfer Ownership" }).click();
 
     await expect(page.getByText(/redeem_transfer/i)).toBeVisible();
 

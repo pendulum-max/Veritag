@@ -132,13 +132,16 @@ export function QrScanner() {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const scanIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
     setMuted(isScanMuted());
   }, []);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       handleStopCamera();
     };
   }, []);
@@ -221,11 +224,13 @@ export function QrScanner() {
       if (!videoRef.current) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
       }
+      if (!isMountedRef.current) return;
 
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play();
       }
+      if (!isMountedRef.current) return;
 
       const BarcodeDetectorCtor = (
         window as unknown as {
@@ -291,6 +296,7 @@ export function QrScanner() {
         }
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       setScanError(formatCameraError(err));
     }
   }

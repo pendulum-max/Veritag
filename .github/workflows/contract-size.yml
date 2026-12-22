@@ -61,7 +61,7 @@ jobs:
       - name: Install stellar-cli
         if: steps.stellar-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config
+          sudo apt-get update && sudo apt-get install -y libdbus-1-dev libudev-dev pkg-config
           cargo install --locked stellar-cli --version "${{ env.STELLAR_CLI_VERSION }}"
 
       - name: Measure base WASM sizes

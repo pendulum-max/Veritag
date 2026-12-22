@@ -1,5 +1,11 @@
-import { createHash, createHmac } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  createHmac,
+  randomBytes,
+} from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve, sep } from "node:path";
 import { sha256 } from "@veritag/sdk";
 
@@ -12,6 +18,7 @@ export interface StoredObjectResult {
 export interface ObjectStorageAdapter {
   put(content: Uint8Array, mime: string): Promise<StoredObjectResult>;
   get(storageKey: string): Promise<Uint8Array | null>;
+  delete(storageKey: string): Promise<void>;
 }
 
 /**
@@ -41,6 +48,10 @@ export class ContentAddressedMemoryStorage implements ObjectStorageAdapter {
 
   async get(storageKey: string): Promise<Uint8Array | null> {
     return this.blobs.get(storageKey) ?? null;
+  }
+
+  async delete(storageKey: string): Promise<void> {
+    this.blobs.delete(storageKey);
   }
 }
 
@@ -84,6 +95,12 @@ export class LocalDiskObjectStorage implements ObjectStorageAdapter {
     const fullPath = this.resolvePath(storageKey);
     if (!existsSync(fullPath)) return null;
     return new Uint8Array(readFileSync(fullPath));
+  }
+
+  async delete(storageKey: string): Promise<void> {
+    const fullPath = this.resolvePath(storageKey);
+    if (!existsSync(fullPath)) return;
+    unlinkSync(fullPath);
   }
 }
 
@@ -131,7 +148,7 @@ export class S3CompatibleObjectStorage implements ObjectStorageAdapter {
   }
 
   private buildSignedHeaders(
-    method: "GET" | "PUT",
+    method: "GET" | "PUT" | "DELETE",
     targetUrl: string,
     payload: Uint8Array,
     extraHeaders: Record<string, string> = {},
@@ -234,5 +251,152 @@ export class S3CompatibleObjectStorage implements ObjectStorageAdapter {
       return this.fallback.get(storageKey);
     }
     return null;
+  }
+
+  async delete(storageKey: string): Promise<void> {
+    const targetUrl = `${this.endpoint}/${storageKey}`;
+    let remoteError: unknown = null;
+    try {
+      const headers = this.buildSignedHeaders("DELETE", targetUrl, new Uint8Array(0));
+      const res = await this.fetchImpl(targetUrl, {
+        method: "DELETE",
+        headers,
+      });
+      if (!res.ok && res.status !== 404) {
+        remoteError = new Error(`S3 DELETE failed with status ${res.status}`);
+      }
+    } catch (err) {
+      remoteError = err;
+    }
+
+    if (this.fallback) {
+      await this.fallback.delete(storageKey);
+    }
+    if (remoteError && !this.fallback) {
+      throw remoteError;
+    }
+  }
+}
+
+const ENCRYPTED_OBJECT_MAGIC = Buffer.from("VTG1", "ascii");
+const ENCRYPTED_OBJECT_IV_BYTES = 12;
+const ENCRYPTED_OBJECT_TAG_BYTES = 16;
+const ENCRYPTED_OBJECT_AAD = Buffer.from("veritag-encrypted-object-v1", "utf8");
+
+function normalizeAes256Key(key: string | Uint8Array): Buffer {
+  if (typeof key === "string") {
+    const trimmed = key.trim();
+    if (/^[0-9a-f]{64}$/i.test(trimmed)) {
+      return Buffer.from(trimmed, "hex");
+    }
+    if (trimmed.length === 44 && /^[A-Za-z0-9+/]+={0,2}$/.test(trimmed)) {
+      const decoded = Buffer.from(trimmed, "base64");
+      if (decoded.length === 32) return decoded;
+    }
+    if (Buffer.byteLength(key, "utf8") === 32) {
+      return Buffer.from(key, "utf8");
+    }
+    return createHash("sha256").update(key, "utf8").digest();
+  }
+
+  const raw = Buffer.from(key);
+  return raw.length === 32 ? raw : createHash("sha256").update(raw).digest();
+}
+
+/**
+ * Optional storage wrapper that encrypts every blob with AES-256-GCM before
+ * delegating persistence to another ObjectStorageAdapter. Stored envelopes use
+ * the format `VTG1 || iv(12) || authTag(16) || ciphertext`.
+ */
+export interface EncryptedObjectStorageOptions {
+  inner: ObjectStorageAdapter;
+  key?: string | Uint8Array;
+  encryptionKey?: string | Uint8Array;
+}
+
+export class EncryptedObjectStorageAdapter implements ObjectStorageAdapter {
+  private readonly inner: ObjectStorageAdapter;
+  private readonly key: Buffer;
+
+  constructor(inner: ObjectStorageAdapter, key: string | Uint8Array);
+  constructor(options: EncryptedObjectStorageOptions);
+  constructor(
+    innerOrOptions: ObjectStorageAdapter | EncryptedObjectStorageOptions,
+    key?: string | Uint8Array,
+  ) {
+    if (key === undefined) {
+      const options = innerOrOptions as EncryptedObjectStorageOptions;
+      const resolvedKey = options.key ?? options.encryptionKey;
+      if (!options.inner || !resolvedKey) {
+        throw new Error("EncryptionKeyRequired");
+      }
+      this.inner = options.inner;
+      this.key = normalizeAes256Key(resolvedKey);
+      return;
+    }
+    this.inner = innerOrOptions as ObjectStorageAdapter;
+    this.key = normalizeAes256Key(key);
+  }
+
+  async put(content: Uint8Array, _mime: string): Promise<StoredObjectResult> {
+    const iv = randomBytes(ENCRYPTED_OBJECT_IV_BYTES);
+    const cipher = createCipheriv("aes-256-gcm", this.key, iv);
+    cipher.setAAD(ENCRYPTED_OBJECT_AAD);
+    const ciphertext = Buffer.concat([cipher.update(content), cipher.final()]);
+    const authTag = cipher.getAuthTag();
+    const envelope = Buffer.concat([
+      ENCRYPTED_OBJECT_MAGIC,
+      iv,
+      authTag,
+      ciphertext,
+    ]);
+
+    const stored = await this.inner.put(new Uint8Array(envelope), "application/octet-stream");
+    return {
+      hash: sha256(content).toString("hex"),
+      storageKey: stored.storageKey,
+      size: content.byteLength,
+    };
+  }
+
+  async get(storageKey: string): Promise<Uint8Array | null> {
+    const stored = await this.inner.get(storageKey);
+    if (!stored) return null;
+
+    const envelope = Buffer.from(stored);
+    const headerLength =
+      ENCRYPTED_OBJECT_MAGIC.length + ENCRYPTED_OBJECT_IV_BYTES + ENCRYPTED_OBJECT_TAG_BYTES;
+    if (
+      envelope.length < headerLength ||
+      !envelope.subarray(0, ENCRYPTED_OBJECT_MAGIC.length).equals(ENCRYPTED_OBJECT_MAGIC)
+    ) {
+      throw new Error("InvalidEncryptedObject");
+    }
+
+    const ivStart = ENCRYPTED_OBJECT_MAGIC.length;
+    const tagStart = ivStart + ENCRYPTED_OBJECT_IV_BYTES;
+    const ciphertextStart = tagStart + ENCRYPTED_OBJECT_TAG_BYTES;
+    const decipher = createDecipheriv(
+      "aes-256-gcm",
+      this.key,
+      envelope.subarray(ivStart, tagStart),
+    );
+    decipher.setAAD(ENCRYPTED_OBJECT_AAD);
+    decipher.setAuthTag(envelope.subarray(tagStart, ciphertextStart));
+
+    try {
+      return new Uint8Array(
+        Buffer.concat([
+          decipher.update(envelope.subarray(ciphertextStart)),
+          decipher.final(),
+        ]),
+      );
+    } catch {
+      throw new Error("EncryptedObjectDecryptionFailed");
+    }
+  }
+
+  async delete(storageKey: string): Promise<void> {
+    await this.inner.delete(storageKey);
   }
 }

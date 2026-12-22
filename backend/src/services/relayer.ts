@@ -1,4 +1,5 @@
 import {
+  Address,
   FeeBumpTransaction,
   Keypair,
   Transaction,
@@ -111,6 +112,8 @@ export interface SponsorQuotaOptions {
   windowMs?: number;
 }
 
+export const MAX_INNER_TIME_BOUND_SECONDS = 5 * 60;
+
 export interface RelayerService {
   sponsorFeeBump(params: {
     innerTxXdr: string;
@@ -130,12 +133,14 @@ export class StellarFeeSponsorService implements RelayerService {
   private readonly maxStroopsPerIp: number;
   private readonly maxTxFeeStroops: number;
   private readonly windowMs: number;
+  private readonly allowedContractIds: Set<string>;
   private readonly spendStore: SponsorSpendStore;
 
   constructor(params: {
     sponsorSecret: string;
     networkPassphrase: string;
     quota: SponsorQuotaOptions;
+    allowedContractIds?: Iterable<string>;
     spendStore?: SponsorSpendStore;
   }) {
     this.sponsorKeypair =
@@ -148,6 +153,14 @@ export class StellarFeeSponsorService implements RelayerService {
     this.maxStroopsPerIp = params.quota.maxStroopsPerIpWindow ?? params.quota.maxStroopsPerUserWindow * 2;
     this.maxTxFeeStroops = params.quota.maxTxFeeStroops ?? 2_000_000;
     this.windowMs = params.quota.windowMs ?? 3_600_000;
+    this.allowedContractIds = new Set(
+      [...(params.allowedContractIds ?? [])]
+        .map((contractId) => contractId.trim().toLowerCase())
+        .filter((contractId) => contractId.length > 0),
+    );
+    if (this.allowedContractIds.size === 0) {
+      throw new Error("AllowedContractIdsRequired");
+    }
     this.spendStore = params.spendStore ?? new InMemorySponsorSpendStore();
   }
 
@@ -177,6 +190,54 @@ export class StellarFeeSponsorService implements RelayerService {
       op.type !== "extendFootprintTtl"
     ) {
       throw new Error("UnsupportedSponsoredOperation");
+    }
+
+    if (op.type === "invokeHostFunction") {
+      if (op.func.type !== "hostFunctionTypeInvokeContract") {
+        throw new Error("ContractNotAllowed");
+      }
+
+      let targetContract: string;
+      try {
+        targetContract = Address.fromScAddress(
+          op.func.invokeContract.contractAddress,
+        ).toString().toLowerCase();
+      } catch {
+        throw new Error("ContractNotAllowed");
+      }
+
+      if (!this.allowedContractIds.has(targetContract)) {
+        throw new Error("ContractNotAllowed");
+      }
+    }
+
+    const timeBounds = innerTx.timeBounds;
+    if (!timeBounds) {
+      throw new Error("MissingTimeBounds");
+    }
+    const minTime = Number(timeBounds.minTime);
+    const maxTime = Number(timeBounds.maxTime);
+    if (
+      !Number.isSafeInteger(minTime) ||
+      !Number.isSafeInteger(maxTime) ||
+      minTime < 0 ||
+      maxTime <= 0 ||
+      maxTime <= minTime
+    ) {
+      throw new Error("InvalidTimeBounds");
+    }
+    // TransactionBuilder.setTimeout() produces { minTime: "0", maxTime: now + timeout },
+    // so measure the remaining lifetime from "now" when no explicit lower bound is set.
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (minTime > nowSec + MAX_INNER_TIME_BOUND_SECONDS) {
+      throw new Error("TimeBoundsTooLong");
+    }
+    const effectiveLifetime = maxTime - Math.max(minTime, nowSec);
+    if (effectiveLifetime <= 0) {
+      throw new Error("InvalidTimeBounds");
+    }
+    if (effectiveLifetime > MAX_INNER_TIME_BOUND_SECONDS) {
+      throw new Error("TimeBoundsTooLong");
     }
 
     const innerFee = Number(innerTx.fee);

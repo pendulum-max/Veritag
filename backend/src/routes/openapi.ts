@@ -1352,7 +1352,8 @@ const openapiSpec = {
       post: {
         tags: ["Files"],
         summary: "Upload a document (receipt, service report)",
-        description: "Accepts any file up to 10 MB. Returns the SHA-256 content-addressed hash.",
+        description:
+          "Accepts a file up to 10 MB with an allowlisted MIME type. Binary MIME types are validated against their leading magic bytes. Returns the SHA-256 content-addressed hash.",
         security: [{ BearerAuth: [] }],
         requestBody: {
           required: true,
@@ -1363,7 +1364,19 @@ const openapiSpec = {
                 required: ["contentBase64", "mime"],
                 properties: {
                   contentBase64: { type: "string", minLength: 1 },
-                  mime:          { type: "string", minLength: 3, maxLength: 128 },
+                  mime: {
+                    type: "string",
+                    minLength: 3,
+                    maxLength: 128,
+                    enum: [
+                      "application/pdf",
+                      "image/png",
+                      "image/jpeg",
+                      "image/webp",
+                      "text/plain",
+                      "application/json",
+                    ],
+                  },
                 },
               },
             },
@@ -1374,8 +1387,9 @@ const openapiSpec = {
             description: "File stored",
             content: { "application/json": { schema: { type: "object", properties: { hash: { type: "string" }, size: { type: "integer" } } } } },
           },
-          "400": { description: "File too large or invalid content type" },
+          "400": { description: "Invalid content type, mismatched magic bytes, or invalid payload" },
           "401": { description: "Unauthorized" },
+          "413": { description: "File size must be between 1B and 10MB" },
         },
       },
     },
@@ -1389,6 +1403,36 @@ const openapiSpec = {
         ],
         responses: {
           "200": { description: "File contents" },
+          "404": { description: "FileNotFound" },
+        },
+      },
+      delete: {
+        tags: ["Files"],
+        summary: "Delete a content-addressed document (GDPR erasure)",
+        description:
+          "Deletes both the stored blob and its metadata. Only the original uploader or an admin account may delete a file.",
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          { name: "hash", in: "path", required: true, schema: { type: "string", minLength: 64, maxLength: 64 } },
+        ],
+        responses: {
+          "200": {
+            description: "File deleted",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    deleted: { type: "boolean" },
+                    hash: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Invalid file hash" },
+          "401": { description: "Unauthorized" },
+          "403": { description: "Forbidden" },
           "404": { description: "FileNotFound" },
         },
       },

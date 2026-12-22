@@ -154,12 +154,14 @@ describe("PostgreSQL-backed stores (#251)", () => {
     const relayerA = new StellarFeeSponsorService({
       sponsorSecret: sponsor.secret(),
       networkPassphrase: Networks.TESTNET,
+      allowedContractIds: [contractId],
       quota: { maxStroopsPerUserWindow: 15_000 },
       spendStore: new PostgresSponsorSpendStore(pool),
     });
     const relayerB = new StellarFeeSponsorService({
       sponsorSecret: sponsor.secret(),
       networkPassphrase: Networks.TESTNET,
+      allowedContractIds: [contractId],
       quota: { maxStroopsPerUserWindow: 15_000 },
       spendStore: new PostgresSponsorSpendStore(pool),
     });

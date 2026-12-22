@@ -369,6 +369,7 @@ export interface Repository {
 
   saveFileMetadata(file: FileMetadataRecord): Promise<void>;
   getFileMetadata(hash: string): Promise<FileMetadataRecord | null>;
+  deleteFileMetadata(hash: string): Promise<void>;
 
   upsertPasskeyWallet(wallet: PasskeyWalletRecord): Promise<void>;
   getPasskeyWallet(credentialId: string): Promise<PasskeyWalletRecord | null>;
@@ -601,6 +602,10 @@ export class InMemoryRepository implements Repository {
         if (timeDiff !== 0) return timeDiff;
         return a.ledger - b.ledger;
       });
+    const limit = pagination?.limit ?? 50;
+    const offset = pagination?.offset ?? 0;
+    const page = sorted.slice(offset, offset + limit);
+    return buildPaginatedResult(page, sorted.length, limit, offset);
   }
 
   async setTransferOffer(offer: TransferOfferCache): Promise<void> {
@@ -648,6 +653,10 @@ export class InMemoryRepository implements Repository {
 
   async getFileMetadata(hash: string): Promise<FileMetadataRecord | null> {
     return this.files.get(hash) ?? null;
+  }
+
+  async deleteFileMetadata(hash: string): Promise<void> {
+    this.files.delete(hash);
   }
 
   async upsertPasskeyWallet(wallet: PasskeyWalletRecord): Promise<void> {
@@ -865,6 +874,11 @@ export class JsonFileRepository extends InMemoryRepository {
 
   override async saveFileMetadata(file: FileMetadataRecord): Promise<void> {
     await super.saveFileMetadata(file);
+    this.flushToDisk();
+  }
+
+  override async deleteFileMetadata(hash: string): Promise<void> {
+    await super.deleteFileMetadata(hash);
     this.flushToDisk();
   }
 
@@ -1468,9 +1482,14 @@ export class PostgresRepository implements Repository {
     }
   }
 
-  async getUnitEvents(unitId: string): Promise<UnitEventRecord[]> {
-    const res = await this.pool.query(
-      `SELECT * FROM unit_events WHERE unit_id = $1 ORDER BY created_at ASC, ledger ASC`,
+  async getUnitEvents(
+    unitId: string,
+    pagination?: PaginationParams,
+  ): Promise<PaginatedResult<UnitEventRecord>> {
+    const limit = pagination?.limit ?? 50;
+    const offset = pagination?.offset ?? 0;
+    const countRes = await this.pool.query(
+      `SELECT COUNT(*) AS total FROM unit_events WHERE unit_id = $1`,
       [unitId],
     );
     const total = Number(countRes.rows[0]?.total ?? 0);
@@ -1631,6 +1650,10 @@ export class PostgresRepository implements Repository {
       storageKey: String(row.storage_key),
       createdAt: new Date(String(row.created_at)).toISOString(),
     };
+  }
+
+  async deleteFileMetadata(hash: string): Promise<void> {
+    await this.pool.query(`DELETE FROM files WHERE hash = $1`, [hash]);
   }
 
   async upsertPasskeyWallet(wallet: PasskeyWalletRecord): Promise<void> {

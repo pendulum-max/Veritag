@@ -1015,30 +1015,27 @@ export class PostgresIndexerWriter implements IndexerWriter {
         }
       }
 
-    return { applied: true, pendingAlert };
-  }
-
-      if (this.alerts && this.alerts.isSubscribed(event.type)) {
-        const ctx: AlertContext = {};
-        if (event.type === "batch_recalled" || event.type === "batch_frozen") {
-          const dr = await this.pool.query(
-            "SELECT domain FROM brands WHERE address = $1",
-            [event.brand],
-          );
-          ctx.brandDomain = dr.rows[0]?.domain as string | undefined;
-        } else if (event.type === "unit_flagged" || event.type === "duplicate_attempt") {
-          const dr = await this.pool.query(
-            "SELECT b.domain FROM units u JOIN brands b ON u.brand = b.address WHERE u.unit_id = $1",
-            [event.unitId],
-          );
-          for (const row of remaining.rows as Array<{ data: DecodedEvent }>) {
-            await this.applyProjection(client, row.data);
-          }
-        }
-        await this.alerts.dispatchAlert(event as DecodedRegistryEvent, ctx);
+    let pendingAlert: DecodedEvent | undefined;
+    if (this.alerts && this.alerts.isSubscribed(event.type)) {
+      const ctx: AlertContext = {};
+      if (event.type === "batch_recalled" || event.type === "batch_frozen") {
+        const dr = await client.query(
+          "SELECT domain FROM brands WHERE address = $1",
+          [event.brand],
+        );
+        ctx.brandDomain = dr.rows[0]?.domain as string | undefined;
+      } else if (event.type === "unit_flagged" || event.type === "duplicate_attempt") {
+        const dr = await client.query(
+          "SELECT b.domain FROM units u JOIN brands b ON u.brand = b.address WHERE u.unit_id = $1",
+          [event.unitId],
+        );
+        ctx.brandDomain = dr.rows[0]?.domain as string | undefined;
       }
-      await this.alerts.dispatchAlert(event, ctx);
+      pendingAlert = event;
+      await this.alerts.dispatchAlert(event as DecodedRegistryEvent, ctx);
     }
+
+    return { applied: true, pendingAlert };
   }
 
   /**

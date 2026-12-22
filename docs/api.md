@@ -86,7 +86,8 @@ Recalls an entire batch (`mode: "batch"`) or flags a single compromised unit (`m
 | `POST` | `/v1/transfer/redeem` | New Owner | Redeems transfer code and transfers remaining warranty. |
 | `POST` | `/v1/claims` | Owner | Files a warranty claim with an authorized service center. |
 | `POST` | `/v1/claims/:id/resolve` | Service Center | Resolves claim (`Approved`, `Rejected`, `Repaired`, `Replaced`) with report hash. |
-| `POST` | `/v1/files` | Authenticated | Uploads receipt or service report (`<= 10MB`); returns SHA-256 hash. |
+| `POST` | `/v1/files` | Authenticated | Uploads receipt or service report (`<= 10MB`) with an allowlisted MIME type (`application/pdf`, `image/png`, `image/jpeg`, `image/webp`, `text/plain`, `application/json`); binary types must match their magic bytes. Returns SHA-256 hash. |
 | `GET` | `/v1/files/:hash` | Public | Downloads content-addressed file with `X-Content-Type-Options: nosniff`. |
+| `DELETE` | `/v1/files/:hash` | Uploader or Admin | Deletes the stored blob and metadata for GDPR erasure. |
 | `POST` | `/v1/sponsor` | Authenticated | Wraps a Soroban tx in a sponsored `FeeBumpTransaction` (and optionally submits to RPC). |
 | `POST` | `/v1/maintenance/ttl-sweep` | Admin | Runs an on-demand TTL extension sweep across active batches and units. |

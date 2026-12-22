@@ -375,11 +375,11 @@ export function aes128Cmac(key: Uint8Array, message: Uint8Array): Buffer {
   const n = message.length === 0 ? 1 : Math.ceil(message.length / 16);
   const complete = message.length > 0 && message.length % 16 === 0;
 
-  let x = Buffer.alloc(16);
+  let x: Buffer<ArrayBuffer> = Buffer.alloc(16);
   for (let i = 0; i < n - 1; i++) {
     const block = message.subarray(i * 16, (i + 1) * 16);
     for (let j = 0; j < 16; j++) x[j] = x[j]! ^ block[j]!;
-    x = aes128EncryptBlock(x, rk);
+    x = aes128EncryptBlock(x, rk) as Buffer<ArrayBuffer>;
   }
 
   const lastStart = (n - 1) * 16;

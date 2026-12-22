@@ -8,6 +8,10 @@ import { registerOpenApiRoutes } from "./routes/openapi.js";
 import { AuthService, SlidingWindowRateLimiter } from "./services/auth.js";
 import { createRequestLogger } from "./services/logger.js";
 import { MetricsRegistry } from "./services/metrics.js";
+import {
+  type StellarTomlDnsLookup,
+  type StellarTomlDnsResolver,
+} from "./services/stellar-toml.js";
 import { type RelayerService, StellarFeeSponsorService } from "./services/relayer.js";
 import { SorobanTransactionService } from "./services/soroban-tx.js";
 import { ContentAddressedMemoryStorage, type ObjectStorageAdapter } from "./services/storage.js";
@@ -25,6 +29,7 @@ export interface CreateAppOptions {
   metrics?: MetricsRegistry;
   checkSorobanHealth?: boolean;
   tomlFetch?: typeof fetch;
+  tomlDnsLookup?: StellarTomlDnsResolver | StellarTomlDnsLookup;
 }
 
 export function createApp(options: CreateAppOptions = {}): Hono {
@@ -44,6 +49,10 @@ export function createApp(options: CreateAppOptions = {}): Hono {
     new StellarFeeSponsorService({
       sponsorSecret: config.sponsorSecret,
       networkPassphrase: config.networkPassphrase,
+      allowedContractIds: new Set([
+        config.registryContractId,
+        config.accountFactoryContractId,
+      ]),
       quota: {
         maxStroopsPerUserWindow: config.maxSponsorStroopsPerUserWindow,
       },
@@ -57,27 +66,43 @@ export function createApp(options: CreateAppOptions = {}): Hono {
 
   app.use("*", createRequestLogger(metrics));
 
-  // Security headers (HSTS, X-Content-Type-Options, X-Frame-Options, Referrer-Policy, etc.)
-  // applied globally. The Swagger UI at /docs is exempted from a restrictive CSP so the
-  // CDN-hosted assets can load, while still receiving the other hardening headers.
+  // Swagger UI at /docs loads its bundle from unpkg and initializes inline, so
+  // it needs a docs-specific CSP. This middleware runs after secureHeaders() on
+  // unwind and replaces only that path's policy.
   app.use("*", async (c, next) => {
+    await next();
     if (c.req.path === "/docs") {
       c.header(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self' https://unpkg.com; style-src 'self' https://unpkg.com; img-src 'self' data:; connect-src 'self'",
+        "default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: https://unpkg.com; font-src 'self' data: https://unpkg.com; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       );
     }
-    return next();
   });
-  app.use("*", secureHeaders());
+  app.use(
+    "*",
+    secureHeaders({
+      contentSecurityPolicy: {
+        defaultSrc: ["'self'"],
+        baseUri: ["'self'"],
+        frameAncestors: ["'none'"],
+        objectSrc: ["'none'"],
+      },
+    }),
+  );
 
   app.use(
     "*",
     cors({
       origin: config.corsAllowedOrigins,
-      allowMethods: ["GET", "POST", "OPTIONS"],
-      allowHeaders: ["Content-Type", "Authorization", "X-Request-Id"],
-      exposeHeaders: ["X-Request-Id"],
+      allowMethods: ["GET", "POST", "DELETE", "OPTIONS"],
+      allowHeaders: ["Content-Type", "Authorization", "X-API-Key", "X-Request-Id"],
+      exposeHeaders: [
+        "X-Request-Id",
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+      ],
+      maxAge: 86_400,
     }),
   );
 
@@ -183,6 +208,7 @@ export function createApp(options: CreateAppOptions = {}): Hono {
       ttlWorker,
       metrics,
       tomlFetch: options.tomlFetch,
+      tomlDnsLookup: options.tomlDnsLookup,
     }),
   );
 

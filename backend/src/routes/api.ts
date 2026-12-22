@@ -38,11 +38,24 @@ import {
   type SorobanTransactionService,
   computeDeterministicPasskeyAddress,
 } from "../services/soroban-tx.js";
-import { verifyBrandDomainToml } from "../services/stellar-toml.js";
+import {
+  verifyBrandDomainToml,
+  type StellarTomlDnsLookup,
+  type StellarTomlDnsResolver,
+} from "../services/stellar-toml.js";
 import type { ObjectStorageAdapter } from "../services/storage.js";
 import type { TtlMaintenanceWorker } from "../services/ttl-worker.js";
 
 const SECONDS_PER_MONTH = 30 * 24 * 60 * 60;
+const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
+export const ALLOWED_FILE_MIME_TYPES = new Set([
+  "application/pdf",
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "text/plain",
+  "application/json",
+]);
 
 export interface ApiDependencies {
   config: BackendConfig;
@@ -55,19 +68,53 @@ export interface ApiDependencies {
   ttlWorker: TtlMaintenanceWorker;
   metrics?: MetricsRegistry;
   tomlFetch?: typeof fetch;
+  tomlDnsLookup?: StellarTomlDnsResolver | StellarTomlDnsLookup;
 }
 
 type AppVariables = {
   callerAccount: string;
 };
 
-function getCallerIp(c: Context, trustProxy: boolean): string {
-  if (trustProxy) {
-    const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
-    const realIp = c.req.header("x-real-ip")?.trim();
-    return forwarded || realIp || "127.0.0.1";
+export function getCallerIp(c: Context, trustProxy: boolean): string {
+  if (!trustProxy) {
+    return "127.0.0.1";
   }
-  return "127.0.0.1";
+  const forwarded = c.req
+    .header("x-forwarded-for")
+    ?.split(",")
+    .map((entry) => entry.trim())
+    .find((entry) => entry.length > 0);
+  return forwarded || c.req.header("x-real-ip")?.trim() || "127.0.0.1";
+}
+
+function startsWithBytes(bytes: Uint8Array, expected: readonly number[]): boolean {
+  if (bytes.byteLength < expected.length) return false;
+  for (let i = 0; i < expected.length; i += 1) {
+    if (bytes[i] !== expected[i]) return false;
+  }
+  return true;
+}
+
+export function hasValidFileMagicBytes(mime: string, bytes: Uint8Array): boolean {
+  switch (mime.trim().toLowerCase()) {
+    case "application/pdf":
+      return startsWithBytes(bytes, [0x25, 0x50, 0x44, 0x46, 0x2d]); // %PDF-
+    case "image/png":
+      return startsWithBytes(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case "image/jpeg":
+      return startsWithBytes(bytes, [0xff, 0xd8, 0xff]);
+    case "image/webp":
+      return (
+        bytes.byteLength >= 12 &&
+        startsWithBytes(bytes, [0x52, 0x49, 0x46, 0x46]) && // RIFF
+        startsWithBytes(bytes.subarray(8), [0x57, 0x45, 0x42, 0x50]) // WEBP
+      );
+    case "text/plain":
+    case "application/json":
+      return true;
+    default:
+      return false;
+  }
 }
 
 function anonymizeAddress(addr: string): string {
@@ -190,7 +237,9 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
         return;
       }
 
-      const decision = deps.rateLimiter.check(`${bucketPrefix}:${getCallerIp(c, deps.config.trustProxy)}`);
+      const decision = deps.rateLimiter.check(
+        `${bucketPrefix}:${getCallerIp(c, deps.config.trustProxy)}`,
+      );
       c.header("X-RateLimit-Limit", String(decision.limit));
       c.header("X-RateLimit-Remaining", String(decision.remaining));
       c.header("X-RateLimit-Reset", String(decision.resetAtSec));
@@ -432,6 +481,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
       domain: brand.domain,
       brandAddress: caller,
       fetchImpl: deps.tomlFetch,
+      dnsLookup: deps.tomlDnsLookup,
     });
 
     if (!tomlCheck.verified) {
@@ -1519,15 +1569,23 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
     }
 
     const bytes = Buffer.from(parsed.data.contentBase64, "base64");
-    if (bytes.byteLength === 0 || bytes.byteLength > 10 * 1024 * 1024) {
+    if (bytes.byteLength === 0 || bytes.byteLength > MAX_FILE_SIZE_BYTES) {
       return c.json({ error: "File size must be between 1B and 10MB" }, 413);
     }
 
-    const stored = await deps.storage.put(bytes, parsed.data.mime);
+    const mime = parsed.data.mime.trim().toLowerCase();
+    if (!ALLOWED_FILE_MIME_TYPES.has(mime)) {
+      return c.json({ error: "UnsupportedMediaType" }, 400);
+    }
+    if (!hasValidFileMagicBytes(mime, bytes)) {
+      return c.json({ error: "InvalidFileContent" }, 400);
+    }
+
+    const stored = await deps.storage.put(bytes, mime);
     const meta = {
       hash: stored.hash,
       uploader: caller,
-      mime: parsed.data.mime,
+      mime,
       size: stored.size,
       storageKey: stored.storageKey,
       createdAt: new Date().toISOString(),
@@ -1537,7 +1595,7 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
   });
 
   router.get("/files/:hash", async (c) => {
-    const hash = c.req.param("hash");
+    const hash = c.req.param("hash") ?? "";
     if (!/^[0-9a-fA-F]{64}$/.test(hash)) {
       return c.json({ error: "Invalid file hash" }, 400);
     }
@@ -1559,6 +1617,27 @@ export function createV1Router(deps: ApiDependencies): Hono<{ Variables: AppVari
         "Content-Disposition": `attachment; filename="${meta.hash}"`,
       },
     });
+  });
+
+  router.delete("/files/:hash", requireAuth, rateLimitWrite("files"), async (c) => {
+    const rawHash = c.req.param("hash") ?? "";
+    if (!/^[0-9a-fA-F]{64}$/.test(rawHash)) {
+      return c.json({ error: "Invalid file hash" }, 400);
+    }
+    const hash = rawHash.toLowerCase();
+    const meta = await deps.repo.getFileMetadata(hash);
+    if (!meta) {
+      return c.json({ error: "FileNotFound" }, 404);
+    }
+
+    const caller = c.get("callerAccount");
+    if (meta.uploader !== caller && !adminAccounts.has(caller)) {
+      return c.json({ error: "Forbidden" }, 403);
+    }
+
+    await deps.storage.delete(meta.storageKey);
+    await deps.repo.deleteFileMetadata(hash);
+    return c.json({ deleted: true, hash }, 200);
   });
 
   // ---------------------------------------------------------------------------

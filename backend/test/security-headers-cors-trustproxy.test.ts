@@ -22,10 +22,14 @@ describe("Security headers, CORS allowlist, and TRUST_PROXY (#244)", () => {
     expect(health.headers.get("x-content-type-options")).toBe("nosniff");
     expect(health.headers.get("x-frame-options")).toBe("SAMEORIGIN");
     expect(health.headers.get("referrer-policy")).toBeTruthy();
+    expect(health.headers.get("strict-transport-security")).toContain("max-age=");
+    expect(health.headers.get("content-security-policy")).toContain("default-src 'self'");
+    expect(health.headers.get("content-security-policy")).not.toContain("unpkg.com");
 
     const docs = await app.request("/docs");
     expect(docs.status).toBe(200);
     expect(docs.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(docs.headers.get("content-security-policy")).toContain("https://unpkg.com");
   });
 
   it("restricts CORS to the configured allowlist and rejects unknown origins", async () => {
@@ -45,6 +49,18 @@ describe("Security headers, CORS allowlist, and TRUST_PROXY (#244)", () => {
       headers: { Origin: "https://evil.example" },
     });
     expect(denied.headers.get("access-control-allow-origin")).toBeNull();
+
+    const preflight = await app.request("/v1/files/aa", {
+      method: "OPTIONS",
+      headers: {
+        Origin: "https://app.veritag.example",
+        "Access-Control-Request-Method": "DELETE",
+      },
+    });
+    expect(preflight.headers.get("access-control-allow-origin")).toBe(
+      "https://app.veritag.example",
+    );
+    expect(preflight.headers.get("access-control-allow-methods")).toContain("DELETE");
   });
 
   it("defaults CORS origins to appBaseUrl when CORS_ALLOWED_ORIGINS is unset", () => {
@@ -62,6 +78,12 @@ describe("Security headers, CORS allowlist, and TRUST_PROXY (#244)", () => {
     expect(config.corsAllowedOrigins).toEqual(["https://a.example", "https://b.example"]);
   });
 
+  it("defaults TRUST_PROXY to false and only enables it for the literal value true", () => {
+    expect(loadConfig({} as NodeJS.ProcessEnv).trustProxy).toBe(false);
+    expect(loadConfig({ TRUST_PROXY: "1" } as NodeJS.ProcessEnv).trustProxy).toBe(false);
+    expect(loadConfig({ TRUST_PROXY: "true" } as NodeJS.ProcessEnv).trustProxy).toBe(true);
+  });
+
   it("trusts proxy headers only when TRUST_PROXY is enabled", async () => {
     const captured: string[] = [];
     const stubRelayer = {
@@ -71,7 +93,7 @@ describe("Security headers, CORS allowlist, and TRUST_PROXY (#244)", () => {
       },
     };
 
-    const call = async (trustProxy: boolean, ip: string) => {
+    const call = async (trustProxy: boolean, headers: Record<string, string>) => {
       captured.length = 0;
       const app = createApp({
         config: makeConfig({ trustProxy }),
@@ -82,8 +104,8 @@ describe("Security headers, CORS allowlist, and TRUST_PROXY (#244)", () => {
         method: "POST",
         headers: {
           Authorization: `Bearer ${await tokenFor(app, Keypair.random())}`,
-          "X-Forwarded-For": ip,
           "Content-Type": "application/json",
+          ...headers,
         },
         body: JSON.stringify({ innerTxXdr: "AAAAAAAAAAAAAAAA" }),
       });
@@ -92,9 +114,12 @@ describe("Security headers, CORS allowlist, and TRUST_PROXY (#244)", () => {
     };
 
     // With proxy trust, the forwarded IP is honored for rate-limit bucketing.
-    expect(await call(true, "203.0.113.9")).toBe("203.0.113.9");
-    // Without proxy trust the header is ignored and a neutral address is used.
-    expect(await call(false, "203.0.113.9")).toBe("127.0.0.1");
+    expect(await call(true, { "X-Forwarded-For": "203.0.113.9" })).toBe("203.0.113.9");
+    expect(await call(true, { "X-Forwarded-For": " , 203.0.113.10 " })).toBe("203.0.113.10");
+    expect(await call(true, { "X-Real-IP": "203.0.113.11" })).toBe("203.0.113.11");
+    // Without proxy trust the headers are ignored and a neutral address is used.
+    expect(await call(false, { "X-Forwarded-For": "203.0.113.9" })).toBe("127.0.0.1");
+    expect(await call(false, { "X-Real-IP": "203.0.113.11" })).toBe("127.0.0.1");
   });
 });
 

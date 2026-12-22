@@ -32,15 +32,17 @@ export interface BackendConfig {
   rateLimitPerMin: number;
   maxSponsorStroopsPerUserWindow: number;
   appBaseUrl: string;
-  allowRawP256Fallback: boolean;
   corsAllowedOrigins: string[];
   trustProxy: boolean;
+  allowRawP256Fallback: boolean;
   s3Endpoint: string;
   s3Bucket: string;
   s3AccessKeyId: string;
   s3SecretAccessKey: string;
   s3Region: string;
   localStorageDir: string;
+  enableObjectEncryption: boolean;
+  objectEncryptionKey?: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig {
@@ -48,6 +50,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig 
   const isProduction =
     env.NODE_ENV === "production" || stellarNetwork.toLowerCase() === "mainnet";
   const jwtSecret = env.JWT_SECRET ?? DEFAULT_JWT_SECRET;
+  const appBaseUrl = env.APP_BASE_URL ?? "http://localhost:3000";
+  const configuredCorsOrigins = (env.CORS_ALLOWED_ORIGINS ?? "")
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter((origin) => origin.length > 0);
 
   let batchEncryptionKey = env.BATCH_ENCRYPTION_KEY;
   if (isProduction) {
@@ -85,18 +92,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BackendConfig 
     batchEncryptionKey,
     rateLimitPerMin: Number(env.RATE_LIMIT_PER_MIN ?? 30),
     maxSponsorStroopsPerUserWindow: Number(env.MAX_SPONSOR_STROOPS_PER_HOUR ?? 10_000_000),
-    appBaseUrl: env.APP_BASE_URL ?? "http://localhost:3000",
-    allowRawP256Fallback: env.ALLOW_RAW_P256_FALLBACK === "true",
-    corsAllowedOrigins: (env.CORS_ALLOWED_ORIGINS ?? env.APP_BASE_URL ?? "http://localhost:3000")
-      .split(",")
-      .map((origin) => origin.trim())
-      .filter((origin) => origin.length > 0),
+    appBaseUrl,
+    corsAllowedOrigins:
+      configuredCorsOrigins.length > 0 ? configuredCorsOrigins : [appBaseUrl],
     trustProxy: env.TRUST_PROXY === "true",
+    allowRawP256Fallback: env.ALLOW_RAW_P256_FALLBACK === "true",
     s3Endpoint: env.S3_ENDPOINT ?? "http://localhost:9000",
     s3Bucket: env.S3_BUCKET ?? "veritag-files",
     s3AccessKeyId: env.S3_ACCESS_KEY_ID ?? "",
     s3SecretAccessKey: env.S3_SECRET_ACCESS_KEY ?? "",
     s3Region: env.S3_REGION ?? "us-east-1",
     localStorageDir: env.LOCAL_STORAGE_DIR ?? ".data/storage",
+    // Optional AES-256-GCM encryption at rest for uploaded blobs (#245). When
+    // enabled the configured key is required; object encryption is opt-in so the
+    // default deployment keeps storing plaintext blobs.
+    enableObjectEncryption: env.ENABLE_OBJECT_ENCRYPTION === "true",
+    objectEncryptionKey: env.OBJECT_ENCRYPTION_KEY,
   };
 }

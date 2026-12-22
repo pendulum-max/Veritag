@@ -341,7 +341,13 @@ describe("@veritag/backend API & services", () => {
       return new Response("Not Found", { status: 404 });
     };
 
-    const app = createApp({ repo, tomlFetch: mockTomlFetch });
+    const app = createApp({
+      repo,
+      tomlFetch: mockTomlFetch,
+      // Pin DNS to a public answer so the SSRF check runs against the same
+      // injected fetch seam the test controls.
+      tomlDnsLookup: async () => [{ address: "93.184.216.34", family: 4 }],
+    });
     const brandToken = await authenticateKeypair(app, brandKp);
 
     const regRes = await app.request("/v1/brands/register", {
@@ -577,6 +583,7 @@ describe("@veritag/backend API & services", () => {
     const relayer = new StellarFeeSponsorService({
       sponsorSecret: sponsorKp.secret(),
       networkPassphrase: Networks.TESTNET,
+      allowedContractIds: ["GAS_PUBLIC_TEST_CONTRACT"],
       quota: { maxStroopsPerUserWindow: 25_000 },
     });
 
@@ -656,6 +663,7 @@ describe("@veritag/backend API & services", () => {
       relayer: new StellarFeeSponsorService({
         sponsorSecret: sponsorKp.secret(),
         networkPassphrase: Networks.TESTNET,
+        allowedContractIds: ["GAS_PUBLIC_TEST_CONTRACT"],
         quota: { maxStroopsPerUserWindow: 25_000 },
       }),
     });

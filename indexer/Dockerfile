@@ -15,7 +15,7 @@ COPY indexer indexer
 RUN pnpm --filter @veritag/sdk build && pnpm --filter @veritag/indexer build
 
 FROM node:22-alpine AS runner
-RUN apk add --no-cache curl
+RUN apk upgrade --no-cache && apk add --no-cache curl
 WORKDIR /app
 ENV NODE_ENV=production
 

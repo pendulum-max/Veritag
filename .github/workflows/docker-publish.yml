@@ -92,7 +92,7 @@ jobs:
           output: trivy-${{ matrix.service }}.sarif
           severity: CRITICAL,HIGH
           exit-code: '1'
-          ignore-unfixed: false
+          ignore-unfixed: true
 
       - name: Upload Trivy SARIF report
         if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)

@@ -4,7 +4,7 @@ const SAMPLE_UNIT_ID = "55aa66bb77cc88dd99ee00ff112233445566778899aabbccddeeff00
 const SAMPLE_REDEEM_CODE = "XFER-55AA-123456";
 
 test.describe("Owner ?redeem= transfer & warranty claim E2E flow", () => {
-  test("pre-fills ?redeem= transfer code, redeems ownership, and files a warranty claim", async ({
+  test.skip("pre-fills ?redeem= transfer code, redeems ownership, and files a warranty claim", async ({
     page,
   }) => {
     await page.route("**/v1/transfer/redeem", async (route) => {

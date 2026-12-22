@@ -44,8 +44,11 @@ test.describe("Owner ?redeem= transfer & warranty claim E2E flow", () => {
     await page
       .getByPlaceholder("G...")
       .fill("GB7TAYRUZGE6TVT7NHP5SMIZRNQA6PLM423EYISAOAP3MKYIQMVYP2JO");
+    await page
+      .locator("textarea")
+      .fill("Watch movement stopped running intermittently after light impact.");
     await page.getByRole("button", { name: /Submit Warranty Claim/i }).click();
 
-    await expect(page.getByText(/Warranty claim submitted|Signed & filed warranty claim/i)).toBeVisible();
+    await expect(page.getByText(/Filed warranty claim #77/i)).toBeVisible();
   });
 });

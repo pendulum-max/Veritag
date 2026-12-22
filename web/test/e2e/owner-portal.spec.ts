@@ -44,7 +44,7 @@ test.describe("Owner ?redeem= transfer & warranty claim E2E flow", () => {
     await page
       .getByPlaceholder("G...")
       .fill("GB7TAYRUZGE6TVT7NHP5SMIZRNQA6PLM423EYISAOAP3MKYIQMVYP2JO");
-    await page.getByRole("button", { name: /File Claim/i }).click();
+    await page.getByRole("button", { name: /Submit Warranty Claim/i }).click();
 
     await expect(page.getByText(/Warranty claim submitted|Signed & filed warranty claim/i)).toBeVisible();
   });
